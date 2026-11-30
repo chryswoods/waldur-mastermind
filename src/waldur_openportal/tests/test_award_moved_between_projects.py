@@ -459,9 +459,10 @@ class LocalIdentifierFollowsTheProjectTest(TestCase):
 
 class AwardStartDateTest(AwardMovedBetweenProjectsTest):
     """
-    An award counts from its own start_date when that is before it reached
-    this portal: a renewal approved on the awarding portal some days after it
-    started.
+    An award is charged only from when it is attached, whatever its own
+    start_date says: before then the project's usage was the previous award's
+    (here award 1's), or no award's. Counting from start_date charged those
+    days to both awards.
     """
 
     def _set_start(self, start):
@@ -470,42 +471,8 @@ class AwardStartDateTest(AwardMovedBetweenProjectsTest):
         )
         self.award.refresh_from_db()
 
-    def test_spend_counts_from_an_earlier_award_start(self):
+    def test_an_earlier_award_start_does_not_count_earlier_spend(self):
         self._set_start(AWARD_ARRIVED.isoformat())
-
-        with _fake_openportal(self.hours):
-            _, spend = utils.get_project_spend_info(
-                self.u6ll, include_current_month=False, award_only=True
-            )
-
-        # u6ll from 21 August, not 27: six more days at award 1's rate.
-        expected = (
-            sum(
-                _u6ll_hours(day)
-                for day in _days(AWARD_ARRIVED, datetime.date(2025, 8, 31))
-            )
-            + _month_hours(2025, 9, _u6ll_hours)
-            + _month_hours(2025, 10, _u6ll_hours)
-        )
-        self.assertAlmostEqual(float(spend), expected, places=2)
-
-    def test_card_counts_from_an_earlier_award_start(self):
-        self._set_start(AWARD_ARRIVED.isoformat())
-
-        with _fake_openportal(self.hours):
-            hours = utils.get_award_usage_hours(self.award)
-
-        self.assertAlmostEqual(
-            hours,
-            self.award_2_hours
-            + sum(
-                _u6ll_hours(day)
-                for day in _days(AWARD_ARRIVED, MOVED_TO_U6LL - datetime.timedelta(1))
-            ),
-        )
-
-    def test_a_later_award_start_does_not_shorten_the_attachment(self):
-        self._set_start("2025-09-15")
 
         with _fake_openportal(self.hours):
             _, spend = utils.get_project_spend_info(
@@ -514,7 +481,15 @@ class AwardStartDateTest(AwardMovedBetweenProjectsTest):
 
         self.assertAlmostEqual(float(spend), self.award_2_hours, places=2)
 
-    def test_reports_to_the_awarding_portal_still_follow_the_attachments(self):
+    def test_nor_on_the_card(self):
+        self._set_start(AWARD_ARRIVED.isoformat())
+
+        with _fake_openportal(self.hours):
+            hours = utils.get_award_usage_hours(self.award)
+
+        self.assertAlmostEqual(hours, self.award_2_hours)
+
+    def test_the_card_the_credit_and_the_reports_count_the_same_days(self):
         self._set_start(AWARD_ARRIVED.isoformat())
 
         with _fake_openportal(self.hours):
@@ -524,18 +499,99 @@ class AwardStartDateTest(AwardMovedBetweenProjectsTest):
                 datetime.date(2025, 8, 31),
                 self.u6ll,
             )
+            windows = [
+                (start, end)
+                for _, start, end in utils._get_managed_project_attachment_windows(
+                    self.award, self.u6ll
+                )
+            ]
 
         self.assertEqual(ranges, [(MOVED_TO_U6LL, datetime.date(2025, 8, 31))])
+        self.assertEqual(windows, [(MOVED_TO_U6LL, None)])
 
-    def test_an_unreadable_start_date_is_ignored(self):
-        self._set_start("not a date")
 
-        with _fake_openportal(self.hours):
-            _, spend = utils.get_project_spend_info(
-                self.u6ll, include_current_month=False, award_only=True
+class ChangeoverDayTest(TestCase):
+    """A day of a project's usage belongs to the award attached to it at the
+    end of the day, so a day one award leaves and another arrives on the same
+    project is charged to the newcomer only."""
+
+    def setUp(self):
+        self.project = structure_fixtures.ProjectFixture().project
+        self.old = models.ManagedProject.objects.create(
+            destination="airr.brics.isambard-ai", identifier="old.airr"
+        )
+        self.new = models.ManagedProject.objects.create(
+            destination="airr.brics.isambard-ai",
+            identifier="new.airr",
+            project=self.project,
+        )
+
+    def attach(self, award, start, end=None):
+        models.ManagedProjectAttachment.objects.create(
+            managed_project=award,
+            project=self.project,
+            attached_at=start,
+            detached_at=end,
+        )
+
+    def windows(self, award):
+        return [
+            (start, end)
+            for _, start, end in utils._get_managed_project_attachment_windows(
+                award, self.project
             )
+        ]
 
-        self.assertAlmostEqual(float(spend), self.award_2_hours, places=2)
+    def test_the_changeover_day_is_the_newcomers(self):
+        self.attach(
+            self.old, _dt(datetime.date(2026, 9, 4)), _dt(datetime.date(2026, 11, 6))
+        )
+        self.attach(
+            self.new,
+            datetime.datetime(2026, 11, 6, 14, 11, tzinfo=datetime.UTC),
+        )
+
+        self.assertEqual(
+            self.windows(self.old),
+            [(datetime.date(2026, 9, 4), datetime.date(2026, 11, 5))],
+        )
+        self.assertEqual(self.windows(self.new), [(datetime.date(2026, 11, 6), None)])
+
+    def test_with_no_newcomer_the_last_day_is_the_leavers(self):
+        self.attach(
+            self.old, _dt(datetime.date(2026, 9, 4)), _dt(datetime.date(2026, 11, 6))
+        )
+
+        self.assertEqual(
+            self.windows(self.old),
+            [(datetime.date(2026, 9, 4), datetime.date(2026, 11, 6))],
+        )
+
+    def test_a_newcomer_on_another_project_does_not_take_the_day(self):
+        other = structure_fixtures.ProjectFixture().project
+        self.attach(
+            self.old, _dt(datetime.date(2026, 9, 4)), _dt(datetime.date(2026, 11, 6))
+        )
+        models.ManagedProjectAttachment.objects.create(
+            managed_project=self.new,
+            project=other,
+            attached_at=datetime.datetime(2026, 11, 6, 14, tzinfo=datetime.UTC),
+        )
+
+        self.assertEqual(
+            self.windows(self.old),
+            [(datetime.date(2026, 9, 4), datetime.date(2026, 11, 6))],
+        )
+
+    def test_an_award_replaced_on_its_first_day_counts_no_day(self):
+        self.attach(
+            self.old,
+            datetime.datetime(2026, 11, 6, 9, tzinfo=datetime.UTC),
+            datetime.datetime(2026, 11, 6, 10, tzinfo=datetime.UTC),
+        )
+        self.attach(self.new, datetime.datetime(2026, 11, 6, 11, tzinfo=datetime.UTC))
+
+        self.assertEqual(self.windows(self.old), [])
 
 
 class BackfillManagedProjectAttachmentsTest(TestCase):

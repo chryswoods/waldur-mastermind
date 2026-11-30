@@ -647,7 +647,7 @@ def get_project_spend_info(
             windows = [
                 (start, end)
                 for _, start, end in _get_managed_project_attachment_windows(
-                    managed_project, project, from_award_start=True
+                    managed_project, project
                 )
             ]
             if windows:
@@ -691,6 +691,13 @@ def get_project_spend_info(
         invoice_items = []
 
     for invoice_item in invoice_items:
+        if (invoice_item.details or {}).get("is_compensation"):
+            # Waldur's month-end record that a charge was paid from credit
+            # (invoices.compensations): neither new credit nor new spend.
+            # Counted as credit, it made the award look larger than it is,
+            # and every update then "changed" it back.
+            continue
+
         usage = decimal.Decimal(invoice_item.price)
 
         if share_of_month is not None:
@@ -731,6 +738,37 @@ def get_project_credits(project, silent: bool = False) -> decimal.Decimal:
     return total_credits + total_spend
 
 
+def _attachment_days(
+    attachment: "models.ManagedProjectAttachment",
+) -> tuple[datetime.date, datetime.date | None] | None:
+    """The days of a project's usage an attachment counts towards its award:
+    (first, last), last None while still attached; None if no whole day.
+
+    A day belongs to the award attached to the project at the end of it. So
+    an award detached on a day another award was attached to the same
+    project, later that day, does not count that day: the newcomer does.
+    Otherwise both would be charged for it.
+    """
+    start = attachment.attached_at.date()
+    if attachment.detached_at is None:
+        return (start, None)
+    end = attachment.detached_at.date()
+    if (
+        attachment.project_id is not None
+        and models.ManagedProjectAttachment.objects.filter(
+            project_id=attachment.project_id,
+            attached_at__date=end,
+            attached_at__gte=attachment.detached_at,
+        )
+        .exclude(managed_project_id=attachment.managed_project_id)
+        .exists()
+    ):
+        end -= datetime.timedelta(days=1)
+    if end < start:
+        return None
+    return (start, end)
+
+
 def _get_managed_project_windows(
     managed_project: "models.ManagedProject",
 ) -> list[tuple[datetime.date, datetime.date | None]]:
@@ -746,38 +784,20 @@ def _get_managed_project_windows(
     read for a ManagedProject that predates that tracking.
     """
     windows = [
-        (
-            attachment.attached_at.date(),
-            attachment.detached_at.date() if attachment.detached_at else None,
+        days
+        for days in (
+            _attachment_days(attachment)
+            for attachment in managed_project.get_attachments().order_by("attached_at")
         )
-        for attachment in managed_project.get_attachments().order_by("attached_at")
+        if days is not None
     ]
 
     return _merge_adjacent_windows(windows)
 
 
-def _get_award_start_date(
-    managed_project: "models.ManagedProject",
-) -> datetime.date | None:
-    """The award's own start_date, as sent by the awarding portal, or None."""
-    start_date = (managed_project.details or {}).get("start_date")
-    if not start_date:
-        return None
-    try:
-        return datetime.date.fromisoformat(str(start_date)[:10])
-    except ValueError:
-        logger.warning(
-            "Managed project %s has an unreadable start_date %r",
-            managed_project.pk,
-            start_date,
-        )
-        return None
-
-
 def _get_managed_project_attachment_windows(
     managed_project: "models.ManagedProject",
     project: structure_models.Project | None = None,
-    from_award_start: bool = False,
 ) -> list[tuple[structure_models.Project, datetime.date, datetime.date | None]]:
     """
     Return (project, start_date, end_date) for every period the passed
@@ -796,13 +816,12 @@ def _get_managed_project_attachment_windows(
     been hard-deleted (project is NULL) is skipped: there is nothing left to
     find its usage under. Pass project to keep only that project's windows.
 
-    Pass from_award_start to start the first window on the award's current
-    project no later than the award's own start_date. An award can start
-    before it reaches this portal - a renewal approved on the awarding portal
-    some days after its start - and the project's usage from that date is the
-    award's. Only ever earlier: a start_date after the first attachment does
-    not shorten it. Not for the reports sent to the awarding portal, which
-    follow the attachments.
+    An award is charged only for the days it was attached: its own start
+    date does not count it earlier, as the project's usage before then was
+    the previous award's, or no award's. A day belongs to the award attached
+    at its end (_attachment_days). An award that was running before it came
+    under OpenPortal has its first attachment moved back in the data, with
+    an audit entry (backfill_managed_project_attachments).
     """
     by_project = {}
 
@@ -815,28 +834,16 @@ def _get_managed_project_attachment_windows(
             continue
         if project is not None and attachment.project_id != project.id:
             continue
+        days = _attachment_days(attachment)
+        if days is None:
+            continue
         by_project.setdefault(attachment.project_id, (attachment.project, []))[
             1
-        ].append(
-            (
-                attachment.attached_at.date(),
-                attachment.detached_at.date() if attachment.detached_at else None,
-            )
-        )
-
-    award_start = _get_award_start_date(managed_project) if from_award_start else None
+        ].append(days)
 
     result = []
     for attached_project, windows in by_project.values():
         windows = _merge_adjacent_windows(windows)
-        if (
-            award_start is not None
-            and attached_project.id == managed_project.project_id
-            and award_start < windows[0][0]
-        ):
-            windows = _merge_adjacent_windows(
-                [(award_start, windows[0][1])] + windows[1:]
-            )
         result.extend((attached_project, start, end) for start, end in windows)
     return result
 
@@ -1275,7 +1282,7 @@ def get_award_usage_hours(
     """
     windows_by_project = {}
     for attached_project, start, end in _get_managed_project_attachment_windows(
-        managed_project, project, from_award_start=True
+        managed_project, project
     ):
         if range_start is not None or range_end is not None:
             clipped = _clip_window_to_range(

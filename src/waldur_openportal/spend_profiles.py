@@ -450,7 +450,7 @@ def _charged_hours(managed_project, project, report, resource, month, to) -> flo
     windows = [
         (start, end)
         for _, start, end in utils._get_managed_project_attachment_windows(
-            managed_project, project, from_award_start=True
+            managed_project, project
         )
     ]
     cached = models.CachedProjectUsageReport.objects.filter(

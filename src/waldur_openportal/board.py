@@ -14,6 +14,7 @@ from waldur_core.structure import models as structure_models
 from waldur_mastermind.invoices import models as invoice_models
 
 from . import config, exceptions, models, utils
+from .remote_project_service import ALLOCATION_ROUNDING_TOLERANCE
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +34,15 @@ def _is_project_manager_role(role) -> bool:
 # between the awarding portal and here, so a live award is never held
 # pending over a fraction of a credit.
 ALLOCATION_REVIEW_THRESHOLD = decimal.Decimal(1)
+
+
+def _within_rounding(stored, actual) -> bool:
+    """Whether two allocations are the same award, give or take rounding."""
+    if stored is None or actual is None:
+        return False
+    if str(stored.units).strip().lower() != str(actual.units).strip().lower():
+        return False
+    return abs(float(stored.size) - float(actual.size)) < ALLOCATION_ROUNDING_TOLERANCE
 
 
 def _allocation_places(allocation: openportal.Allocation) -> int:
@@ -1485,6 +1495,14 @@ class OpenPortalBoard:
                                     float(actual_size), unit
                                 )
                             )
+                            if _within_rounding(stored_allocation, actual_allocation):
+                                # Worked back from the accounts, the award
+                                # comes out a hair off what was sent (credits
+                                # are stored to five places, usage split by
+                                # days as floats). Echo it as sent, or the
+                                # awarding portal sees a change that is not
+                                # there and resends for ever.
+                                actual_allocation = stored_allocation
                             if stored_allocation != actual_allocation:
                                 logger.info(
                                     f"get_award {identifier}: allocation differs — "

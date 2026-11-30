@@ -12,6 +12,11 @@ from waldur_openportal import exceptions, models
 logger = logging.getLogger(__name__)
 
 
+# How far an allocation a site reports may be from the one sent and still be
+# the one sent: the site works it back from its accounts, with rounding.
+ALLOCATION_ROUNDING_TOLERANCE = 0.5
+
+
 def _merge_notes(remote_project):
     """
     Return the full deduplicated notes list from award_details().
@@ -73,7 +78,13 @@ def reconcile_allocation(remote_project):
     confirmed = _parse_allocation_from_details(remote_project.last_confirmed_details)
 
     if sent is not None and confirmed is not None:
-        if sent != confirmed:
+        if abs(sent - confirmed) < Decimal(str(ALLOCATION_ROUNDING_TOLERANCE)):
+            # The site works the allocation back from its accounts, and it
+            # can come out a hair off what was sent (9999.999995 for 10000).
+            # That is the award as sent, not a change still in flight.
+            remote_project.current_allocation = sent
+            remote_project.pending_allocation = None
+        elif sent != confirmed:
             remote_project.current_allocation = confirmed
             remote_project.pending_allocation = sent
         else:
