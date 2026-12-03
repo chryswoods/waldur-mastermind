@@ -328,6 +328,15 @@ def relabelled(response, labels) -> dict | None:
     return {"question_labels": question_labels, "question_order": question_order}
 
 
+def responses_to_relabel(survey_id, labels) -> int:
+    """How many stored answers to a survey relabel_survey_responses would
+    change: for Check, which offers Sync for them. Reads only."""
+    stored = models.FormStepResponse.objects.filter(survey_id=survey_id).only(
+        "question_labels", "question_order"
+    )
+    return sum(1 for response in stored.iterator() if relabelled(response, labels))
+
+
 def relabel_survey_responses(survey_id, labels) -> int:
     """Give the stored answers to a survey its current labels (after Sync
     has read it). Only the labels and their order change: not the answers,

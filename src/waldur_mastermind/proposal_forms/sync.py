@@ -194,7 +194,8 @@ def _purpose_conflict(flow, survey_id) -> str:
 
 def check_flow(flow, api_base_url) -> list:
     """Each step's survey as Formbricks has it now, and what Sync would
-    change. Reads only."""
+    change: in Formbricks, and the labels of the answers Waldur has stored.
+    Reads only."""
     results = []
     for step in flow.steps:
         result = {
@@ -222,6 +223,18 @@ def check_flow(flow, api_base_url) -> list:
             result["changes"] = planned["notes"]
             result["problems"] = planned["problems"]
             result["questions"] = client.survey_questions(survey)
+            # Answers already stored take the survey's current wording only
+            # at Sync: say so, so that Sync is offered for them even when
+            # every setting in Formbricks is right.
+            stale = responses.responses_to_relabel(
+                step["survey_id"], {q["id"]: q["label"] for q in result["questions"]}
+            )
+            if stale:
+                result["changes"] = [
+                    *result["changes"],
+                    f"Relabel {stale} {'response' if stale == 1 else 'responses'} "
+                    "already stored in Waldur with the survey's current questions.",
+                ]
         result["in_sync"] = not result["changes"] and not result["problems"]
         results.append(result)
     return results

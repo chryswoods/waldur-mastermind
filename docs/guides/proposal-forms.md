@@ -105,10 +105,16 @@ then report `form_flow: null` and are submitted with Waldur's form alone.
    once, outside any lock, and keep the new copy. A reworded question takes
    its new wording at the next sync. Sync relabels the answers already
    stored, too (their answers and dates are untouched), so after editing a
-   survey that is in use, **check and sync** its flow. HomePort only offers
-   Sync when Check finds a setting to change in Formbricks; when it finds
-   none, relabel with `scripts/relabel_unlabelled_form_answers.py` (a dry run
-   says which answers are unlabelled and why; `REPAIR_APPLY=1` relabels them).
+   survey that is in use, **check and sync** its flow. Check counts the
+   stored answers whose labels differ from the survey's current questions
+   and lists "Relabel N responses ..." among its changes, so Sync is offered
+   for them even when every setting in Formbricks is right. A question since
+   removed keeps its old label and does not count.
+
+   Answers to a survey that is no longer a step of any flow are beyond Check
+   and Sync: relabel them with `scripts/relabel_unlabelled_form_answers.py`
+   (a dry run says which answers are unlabelled and why; `REPAIR_APPLY=1`
+   relabels them).
 
    Formbricks records a click on a survey's welcome card in the response as
    `welcomeCard`. It is not an answer, and is never shown, labelled or

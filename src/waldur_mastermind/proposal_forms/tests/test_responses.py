@@ -714,3 +714,99 @@ class WelcomeCardTest(FormsResponseBase):
             ),
             "unchanged",
         )
+
+
+class CheckReportsOutOfDateLabelsTest(FormsResponseBase):
+    """Check counts the stored answers whose labels differ from the survey's
+    current questions, so Sync is offered for them even when every survey
+    setting is right; Sync relabels them."""
+
+    BASE = "http://testserver/"
+
+    def ready(self, survey_id, labels):
+        """A survey set up for Waldur already, asking these questions."""
+        return {
+            **survey_definition(labels),
+            "id": survey_id,
+            "type": "link",
+            "status": "inProgress",
+            "singleUse": {"enabled": True, "isEncrypted": False},
+            "hiddenFields": {
+                "enabled": True,
+                "fieldIds": ["proposal_uuid", "call_uuid", "round_uuid"],
+            },
+            "endings": [
+                {
+                    "id": "e1",
+                    "type": "redirectToUrl",
+                    "url": sync.return_url(self.BASE, survey_id, self.flow.purpose),
+                }
+            ],
+        }
+
+    def serve(self, survey1_labels):
+        surveys = {
+            "survey1": self.ready("survey1", survey1_labels),
+            "survey2": self.ready("survey2", {"t1": "Who?"}),
+        }
+        client.get_survey_definition.side_effect = surveys.get
+        return surveys
+
+    def check(self):
+        return {step["key"]: step for step in sync.check_flow(self.flow, self.BASE)}
+
+    def stored(self):
+        return self.proposal.form_step_responses.get()
+
+    def test_settings_and_labels_right_is_in_sync(self):
+        responses.apply_response(record(self.issue()))
+        self.serve({"q1": "Why?"})
+        self.assertTrue(all(step["in_sync"] for step in self.check().values()))
+
+    def test_a_reworded_question_offers_sync(self):
+        responses.apply_response(record(self.issue()))
+        self.serve({"q1": "Why do you need it?"})
+        steps = self.check()
+        self.assertFalse(steps["project_details"]["in_sync"])
+        self.assertEqual(
+            steps["project_details"]["changes"],
+            [
+                "Relabel 1 response already stored in Waldur with the "
+                "survey's current questions."
+            ],
+        )
+        self.assertTrue(steps["team_details"]["in_sync"])
+        # Check changes nothing.
+        self.assertEqual(self.stored().question_labels, {"q1": "Why?"})
+
+    def test_an_answer_left_unlabelled_offers_sync(self):
+        responses.apply_response(record(self.issue()))
+        models.FormStepResponse.objects.update(raw_response={"q1": "Yes", "q2": "No"})
+        self.serve({"q1": "Why?", "q2": "Employed?"})
+        self.assertFalse(self.check()["project_details"]["in_sync"])
+
+    def test_after_sync_it_is_in_sync(self):
+        responses.apply_response(record(self.issue()))
+        self.serve({"q1": "Why do you need it?"})
+        sync.sync_flow(self.flow, self.BASE)
+        self.assertEqual(self.stored().question_labels, {"q1": "Why do you need it?"})
+        self.assertTrue(self.check()["project_details"]["in_sync"])
+
+    def test_a_removed_question_does_not_keep_it_out_of_sync(self):
+        responses.apply_response(record(self.issue()))
+        models.FormStepResponse.objects.update(
+            raw_response={"q1": "Yes", "gone": "x"},
+            question_labels={"gone": "Old question", "q1": "Why?"},
+            question_order=["gone", "q1"],
+        )
+        self.serve({"q1": "Why?"})
+        sync.sync_flow(self.flow, self.BASE)
+        self.assertEqual(self.stored().question_labels["gone"], "Old question")
+        self.assertTrue(self.check()["project_details"]["in_sync"])
+
+    def test_unreachable_formbricks_reports_no_relabel(self):
+        responses.apply_response(record(self.issue()))
+        client.get_survey_definition.side_effect = client.FormbricksError("down")
+        step = self.check()["project_details"]
+        self.assertEqual(step["changes"], [])
+        self.assertEqual(step["problems"], ["down"])
