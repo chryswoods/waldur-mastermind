@@ -83,8 +83,7 @@ def _on(day):
     )
 
 
-@needs_spend_profiles
-class ForfeitTest(TestCase):
+class ForfeitTestBase(TestCase):
     def setUp(self):
         self.fixture = structure_fixtures.ProjectFixture()
         self.project = self.fixture.project
@@ -144,6 +143,9 @@ class ForfeitTest(TestCase):
         for month in range(4, last_month):
             self.cache(_month(2027, month), _cluster_report(_month(2027, month)))
 
+
+@needs_spend_profiles
+class ForfeitTest(ForfeitTestBase):
     def test_a_shortfall_is_charged_the_day_after_the_period_ends(self):
         self.sync_april_to(6)
         june = _month(2027, 6)
@@ -337,3 +339,40 @@ class SiteSyncTest(TestCase):
         self.assertEqual(add_forfeits.call_count, 2)
         self.assertEqual(add_forfeits.call_args.args[3], RESOURCE)
         self.assertEqual(reconcile.call_count, 2)
+
+
+@needs_spend_profiles
+class LastPeriodEndsTheDayBeforeTheEndDateTest(ForfeitTestBase):
+    """Waldur end dates are exclusive: an award ending 2027-12-31 can be used
+    until the end of 2027-12-30. So its last period's last day is the 30th,
+    and that period's forfeit is charged when that day is over."""
+
+    LAST = [{"from": "2027-10-01", "minimum": "500 NHR"}]
+
+    def setUp(self):
+        super().setUp()
+        self.managed_project.details = {**AWARD, "spend_profile": self.LAST}
+        self.managed_project.save(update_fields=["details"])
+
+    def test_the_last_period_ends_the_day_before(self):
+        [period] = spend_profiles.periods(self.LAST, datetime.date(2027, 12, 31))
+        self.assertEqual(period["to"], datetime.date(2027, 12, 30))
+        with _on(datetime.date(2027, 11, 1)):
+            result = spend_profiles.progress(
+                self.managed_project, datetime.date(2027, 11, 1)
+            )
+        self.assertEqual(result["periods"][-1]["to"], datetime.date(2027, 12, 30))
+
+    def test_its_forfeit_is_charged_when_the_last_usable_day_is_over(self):
+        self.sync_april_to(12)
+        december = _month(2027, 12)
+
+        self.sync(december, datetime.date(2027, 12, 30))
+        self.assertFalse(models.AwardForfeit.objects.exists())
+
+        self.sync(december, datetime.date(2027, 12, 31))
+        forfeit = models.AwardForfeit.objects.get()
+        self.assertEqual(forfeit.date, datetime.date(2027, 12, 30))
+        # 1 NHR a day from 1 April to 30 December is 274 NHR.
+        self.assertEqual(forfeit.working["cumulative_charges"], 274.0)
+        self.assertEqual(float(forfeit.amount), 500.0 - 274.0)

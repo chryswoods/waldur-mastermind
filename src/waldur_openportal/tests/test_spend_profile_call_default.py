@@ -66,6 +66,22 @@ class ProfileFromPercentagesTest(SimpleTestCase):
         self.assertEqual(profile[0], {"from": "2027-01-01", "maximum": "2500 GPUHR"})
         self.assertTrue(all("minimum" not in entry for entry in profile))
 
+    def test_the_periods_cover_the_days_the_award_can_be_used(self):
+        """End dates are exclusive, so no period starts on the end date, even
+        with as many periods as days."""
+        profile = spend_profiles.profile_from_percentages(
+            3,
+            [],
+            [30, 30, 40],
+            datetime.date(2027, 1, 1),
+            datetime.date(2027, 1, 4),
+            allocation("100 NHR"),
+        )
+        self.assertEqual(
+            [entry["from"] for entry in profile],
+            ["2027-01-01", "2027-01-02", "2027-01-03"],
+        )
+
     def test_amounts_are_rounded_to_hundredths(self):
         profile = self.profile([33.33, 33.33, 33.34], count=3, total="1000 NHR")
         self.assertEqual(
@@ -166,8 +182,10 @@ class AppliedWhenAnAwardIsCreatedTest(TestCase):
             },
         )
         self.assertEqual(profile[3]["minimum"], "4000 GPUHR")
+        # The award can be used on 363 days (its end date is exclusive), so
+        # the second period starts 363 // 4 = 90 days in.
         self.assertEqual(
-            profile[1]["from"], (self.start + datetime.timedelta(days=91)).isoformat()
+            profile[1]["from"], (self.start + datetime.timedelta(days=90)).isoformat()
         )
 
     def test_the_approved_path_applies_it_too(self):

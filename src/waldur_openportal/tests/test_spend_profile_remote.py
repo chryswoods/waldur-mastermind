@@ -68,7 +68,8 @@ class ProfileRulesTest(TestCase):
             [
                 (datetime.date(2027, 1, 1), datetime.date(2027, 3, 31)),
                 (datetime.date(2027, 4, 1), datetime.date(2027, 6, 30)),
-                (datetime.date(2027, 7, 1), datetime.date(2027, 12, 31)),
+                # End dates are exclusive: the award's last day is the 30th.
+                (datetime.date(2027, 7, 1), datetime.date(2027, 12, 30)),
             ],
         )
 
@@ -232,6 +233,13 @@ class SetSpendProfileApiTest(RemoteProjectFixture, test.APITransactionTestCase):
         response = self.post(self.staff, [{"from": "2028-01-01", "maximum": "10 NHR"}])
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn("after the award ends", str(response.data))
+
+    def test_nothing_may_start_on_the_end_date(self, now):
+        """End dates are exclusive: the award's last day is the day before."""
+        self.at(now)
+        response = self.post(self.staff, [{"from": "2027-12-31", "maximum": "10 NHR"}])
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("2027-12-30", str(response.data))
 
     def test_the_past_cannot_be_rewritten(self, now):
         self.at(now)

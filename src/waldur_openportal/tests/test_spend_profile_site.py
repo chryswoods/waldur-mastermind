@@ -204,7 +204,8 @@ class SpendProgressTest(_AwardWithUsage):
         april, july, october = result["periods"]
         self.assertEqual(april["from"], datetime.date(2027, 4, 1))
         self.assertEqual(april["to"], datetime.date(2027, 6, 30))
-        self.assertEqual(october["to"], datetime.date(2027, 12, 31))
+        # End dates are exclusive: the award's last day is the 30th.
+        self.assertEqual(october["to"], datetime.date(2027, 12, 30))
         self.assertEqual(
             [p["status"] for p in result["periods"]], ["ended", "current", "upcoming"]
         )

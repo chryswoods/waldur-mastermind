@@ -145,9 +145,11 @@ def validate_for_award(entries, details) -> None:
             raise SpendProfileError(
                 f"The entry from {entry.from_date} starts before the award ({start})."
             )
-        if end is not None and entry.from_date > end:
+        if end is not None and entry.from_date >= end:
             raise SpendProfileError(
-                f"The entry from {entry.from_date} starts after the award ends ({end})."
+                f"The entry from {entry.from_date} starts after the award ends: "
+                f"its last day is {last_day(end)} (its end date, {end}, is not "
+                "included)."
             )
 
 
@@ -193,10 +195,11 @@ def validate_pattern(count, minimums, maximums) -> None:
 
 
 def profile_from_percentages(count, minimums, maximums, start, end, allocation):
-    """Equal-length periods from ``start`` to ``end`` (inclusive), each with
+    """Equal-length periods over the days the award can be used, from
+    ``start`` to the day before ``end`` (end dates are exclusive), each with
     its percentage of the whole ``allocation`` as its minimum and maximum, as
     the profile's JSON."""
-    days = (end - start).days + 1
+    days = (end - start).days
     if days < count:
         raise SpendProfileError("There are fewer days in the award than periods.")
     total = float(allocation.size)
@@ -282,10 +285,16 @@ def call_default_profile(remote_allocation) -> list | None:
     return profile
 
 
+def last_day(end_date):
+    """The award's last usable day: Waldur end dates are exclusive (a project
+    has expired once ``end_date <= today``), so it is the day before."""
+    return None if end_date is None else end_date - datetime.timedelta(days=1)
+
+
 def periods(raw, end_date=None) -> list[dict]:
     """Each entry as a period: {"from", "to" (inclusive, or None if open),
     "minimum", "maximum"}. An entry runs until the day before the next one's,
-    the last until ``end_date``."""
+    the last until the award's last day, the day before ``end_date``."""
     items = sorted(raw or [], key=lambda item: str(item["from"]))
     result = []
     for index, item in enumerate(items):
@@ -293,7 +302,7 @@ def periods(raw, end_date=None) -> list[dict]:
         if index + 1 < len(items):
             to = _date(items[index + 1]["from"]) - datetime.timedelta(days=1)
         else:
-            to = end_date
+            to = last_day(end_date)
         result.append(
             {
                 "from": start,
@@ -350,7 +359,7 @@ def validate_change(old_raw, new_raw, today: datetime.date, end_date=None) -> No
         next_start = following[0] if following else None
         old_next = period["to"] + datetime.timedelta(days=1)
         if next_start != old_next and not (
-            next_start is None and period["to"] == end_date
+            next_start is None and period["to"] == last_day(end_date)
         ):
             raise SpendProfileError(
                 f"The period from {start} has ended on {period['to']}, so the "
