@@ -16,6 +16,14 @@ Allows to hide domain field in organization detail.
 
 Enable onboarding functionality.
 
+## customer.show_openportal_accounting_only
+
+Show only OpenPortal award accounting for this organization, hiding the marketplace usage, limit and credit widgets that describe a different accounting model.
+
+## customer.show_openportal_remote_projects
+
+Allows to show OpenPortal Remote Projects (remotes) in an organization.
+
 ## customer.show_organisation_reporting
 
 Show the Reporting menu with organisation-scoped reports to organisation owners.
@@ -52,6 +60,10 @@ Show usage for the current period overlaid on the previous one, per offering com
 
 Show usage as a treemap of offering, billing type and component.
 
+## deployment.application_portal_only
+
+Configure Waldur to function as an application and awards portal only.
+
 ## deployment.enable_cookie_notice
 
 Enable cookie notice in marketplace.
@@ -59,6 +71,10 @@ Enable cookie notice in marketplace.
 ## deployment.enable_disclaimer_area
 
 Enable disclaimer area below the footer.
+
+## deployment.make_slugs_immutable
+
+Make slugs immutable, i.e. disallow direct changes to slugs after they have been set. Note that slugs may still be changed indirectly.
 
 ## deployment.send_metrics
 
@@ -156,6 +172,10 @@ Show call management: the call-managing organization's workspace, providers' req
 
 Enabled display of experimental or mocked components in marketplace.
 
+## marketplace.show_managed_projects
+
+Allows to show managed (openportal) remote projects in organization.
+
 ## marketplace.show_openstack_duplicate_offerings
 
 Show the staff diagnostics page listing tenants with duplicate per-tenant OpenStack offerings.
@@ -179,6 +199,14 @@ Allow to hide OpenStack volume type selector when instance or volume is provisio
 ## openstack.show_migrations
 
 Show OpenStack tenant migrations action and tab
+
+## project.allow_end_date_change_requests
+
+Allow project members who cannot change a project's end date to request a change for its organisation owners to approve. Off: new requests are refused and HomePort does not offer them; requests made already can still be approved, rejected or cancelled.
+
+## project.enforce_allowed_domains
+
+Enforce allowed-domain restrictions from OpenPortal AwardDetails when adding or inviting users to a project.
 
 ## project.estimated_cost
 
@@ -228,6 +256,10 @@ Show kind field in project create dialog.
 
 Render the project Matrix chat UI. Backend access is gated separately on the MATRIX_ENABLED Constance setting.
 
+## project.show_openportal_accounting_pages
+
+Show OpenPortal accounting pages to users in the project workspace.
+
 ## project.show_permission_reviews
 
 Allows to show permission reviews tab and popups for projects.
@@ -239,6 +271,14 @@ Show start date field in project create dialog.
 ## project.show_type_in_create_dialog
 
 Show type field in project create dialog.
+
+## proposal.auto_assign_award_id
+
+Give each new proposal an award ID (for example 0261-4064-4676-1) as its slug, and carry it onto the project created when the proposal is accepted. Only takes effect together with application_portal_only, which stops the OpenPortal shortname from overwriting the project slug.
+
+## proposal.formbricks_forms
+
+Let calls take applications through Formbricks surveys (fork-only). Shows the Formbricks settings, form flows and each call's flow choice; applying also needs the Formbricks connection configured and enabled.
 
 ## rancher.apps
 
@@ -276,6 +316,10 @@ Render marketplace plan components pricelist in support workspace.
 
 Enable VM type overview in support workspace.
 
+## user.allow_user_creation
+
+Allow users to create new user accounts when adding team members to projects and proposals. An account created by adding a proposal team member by email takes the email as its username.
+
 ## user.conceal_api_token
 
 Hide API token management tab from non-staff and non-support users.
@@ -288,9 +332,21 @@ Hide permission requests tab from non-staff and non-support users.
 
 Hide remote accounts tab from non-staff and non-support users.
 
+## user.credentials
+
+Enable credentials management (SSH keys, API tokens, etc.) in user workspace.
+
+## user.disable_long_tokens
+
+Disallow non-staff/support users from creating API tokens with unlimited or long expiration times (more than an hour).
+
 ## user.disable_user_termination
 
 Disable user termination in user workspace.
+
+## user.minimal_user_profile
+
+Show and allow editing of minimal set of user profile fields (e.g. just name and email).
 
 ## user.notifications
 
@@ -299,6 +355,10 @@ Enable email and webhook notifications management in user workspace.
 ## user.pending_user_actions
 
 Show pending user actions.
+
+## user.permission_requests
+
+Enable permission requests management in user workspace.
 
 ## user.preferred_language
 
@@ -312,9 +372,17 @@ Enable Data Access tab showing who can access user profile data.
 
 Show identity bridge information in user profiles and admin views.
 
+## user.show_openportal_identifier
+
+Identify users by their OpenPortal username: show it in place of the username in user lists, show it on the user profile, and let a user choose it once if it has not been set.
+
 ## user.show_slug
 
 Enable display of slug field in user summary.
+
+## user.show_slug_as_id
+
+Show the user slug as an identifier on the dashboard and all user lists.
 
 ## user.show_username
 

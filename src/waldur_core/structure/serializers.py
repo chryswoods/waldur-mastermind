@@ -24,6 +24,7 @@ from rest_framework.authtoken import models as authtoken_models
 from waldur_core.checklist.enums import ChecklistTypes
 from waldur_core.checklist.models import Checklist, ChecklistCompletion
 from waldur_core.checklist.utils import serialize_completion_answers
+from waldur_core.core import features as core_features
 from waldur_core.core import fields as core_fields
 from waldur_core.core import models as core_models
 from waldur_core.core import serializers as core_serializers
@@ -2163,6 +2164,13 @@ class ProjectEndDateChangeRequestCreateSerializer(serializers.ModelSerializer):
 
     def validate_project(self, project):
         user = self.context["request"].user
+        if not core_features.is_enabled("project.allow_end_date_change_requests"):
+            raise serializers.ValidationError(
+                _(
+                    "Requests to change a project's end date are not available "
+                    "on this site."
+                )
+            )
         if user.is_staff:
             raise serializers.ValidationError(
                 _("Staff users should use project edit instead of creating a request.")

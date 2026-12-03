@@ -97,6 +97,14 @@ class ProjectSection(FeatureSection):
         "Show end date field in project create dialog."
     )
 
+    allow_end_date_change_requests = Feature(
+        "Allow project members who cannot change a project's end date to request "
+        "a change for its organisation owners to approve. Off: new requests are "
+        "refused and HomePort does not offer them; requests made already can "
+        "still be approved, rejected or cancelled.",
+        default=True,
+    )
+
     show_image_in_create_dialog = Feature("Show image field in project create dialog.")
 
     show_credit_in_create_dialog = Feature(
