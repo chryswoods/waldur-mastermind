@@ -4107,7 +4107,7 @@ class AwardForfeit(models.Model):
 
     class Meta:
         unique_together = ("managed_project", "period_from")
-        ordering = ["managed_project", "date"]
+        ordering = ["managed_project", "date", "id"]
         verbose_name = _("Award forfeit")
 
     def __str__(self) -> str:
