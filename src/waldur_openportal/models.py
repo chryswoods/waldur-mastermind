@@ -4114,3 +4114,44 @@ class AwardForfeit(models.Model):
         return (
             f"{self.managed_project} forfeit {self.amount} {self.units} on {self.date}"
         )
+
+
+class CallSpendProfileDefault(models.Model):
+    """The spend profile an award made from a call starts with, as
+    percentages of the awarded amount over a number of equal periods (the
+    shape HomePort's percentage editor uses).
+
+    Worked out into an ordinary, absolute profile when the award is created
+    (spend_profiles.call_default_profile), from the award's start and end
+    dates and its allocation; from then on the award's profile has no link
+    to this, and is changed like any other.
+    """
+
+    call = models.OneToOneField(
+        "proposal.Call",
+        on_delete=models.CASCADE,
+        related_name="openportal_spend_profile_default",
+    )
+    count = models.PositiveSmallIntegerField(
+        help_text=_("How many equal-length periods the award is divided into.")
+    )
+    minimums = models.JSONField(
+        default=list,
+        blank=True,
+        help_text=_(
+            "Each period's minimum, as a percentage of the awarded amount; "
+            "empty for no minimums."
+        ),
+    )
+    maximums = models.JSONField(
+        default=list,
+        blank=True,
+        help_text=_(
+            "Each period's maximum, as a percentage of the awarded amount; "
+            "empty for no maximums."
+        ),
+    )
+    modified = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f"Default spend profile for call {self.call_id}"

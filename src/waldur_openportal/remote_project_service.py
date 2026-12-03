@@ -7,7 +7,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from waldur_core.core.enums import CoreStates
-from waldur_openportal import exceptions, models
+from waldur_openportal import exceptions, models, spend_profiles
 
 logger = logging.getLogger(__name__)
 
@@ -176,6 +176,8 @@ def get_or_create_remote_project(allocation, destination: str, remote_identifier
                              owner widens it with set-allowed-domains
         earliest_approve   = allocation.created + 1 hour
         link_award, link_call from proposal if attached
+        spend_profile      = the call's default, worked out for this award
+                             (spend_profiles.call_default_profile)
 
     On get (not created): syncs remote_allocation / current_project if
     they have changed.  When a pending record is found and
@@ -209,6 +211,9 @@ def get_or_create_remote_project(allocation, destination: str, remote_identifier
         "link_award": link_award,
         "link_call": link_call,
         "link_renewal": None,
+        # The call's default spend profile, worked out for this award once,
+        # when it is created (spend_profiles.call_default_profile).
+        "spend_profile": lambda: spend_profiles.call_default_profile(allocation),
     }
 
     if remote_identifier is not None:

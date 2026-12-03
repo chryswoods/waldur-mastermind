@@ -24,6 +24,7 @@ one a profile cannot be set or read.
 import datetime
 import decimal
 import logging
+import math
 
 import openportal
 from django.utils import timezone
@@ -148,6 +149,137 @@ def validate_for_award(entries, details) -> None:
             raise SpendProfileError(
                 f"The entry from {entry.from_date} starts after the award ends ({end})."
             )
+
+
+# --- a call's default profile ---------------------------------------------------
+
+# As HomePort's percentage editor (src/openportal/spendProfile.ts): the
+# arithmetic is the same, so the call's default gives the profile the editor
+# would.
+MAX_PATTERN_PERIODS = 24
+
+
+def _round2(value: float) -> float:
+    """Rounded to hundredths, halves up, as JavaScript's Math.round."""
+    return math.floor(value * 100 + 0.5) / 100
+
+
+def _amount_text(amount: float, units) -> str:
+    return f"{amount:.2f}".rstrip("0").rstrip(".") + f" {units}"
+
+
+def validate_pattern(count, minimums, maximums) -> None:
+    """HomePort's rules for a percentage pattern, apart from the award's
+    dates, which a call does not have."""
+    if not isinstance(count, int) or not 1 <= count <= MAX_PATTERN_PERIODS:
+        raise SpendProfileError(f"Choose between 1 and {MAX_PATTERN_PERIODS} periods.")
+    if not minimums and not maximums:
+        raise SpendProfileError("Give the minimum or maximum percentages.")
+    for values in (minimums, maximums):
+        if values and len(values) != count:
+            raise SpendProfileError(
+                f"Give one percentage for each of the {count} periods."
+            )
+        if any(not 0 <= value <= 100 for value in values):
+            raise SpendProfileError("Percentages are between 0 and 100.")
+        if _round2(sum(values)) > 100:
+            raise SpendProfileError("The percentages add up to more than 100.")
+    if (
+        minimums
+        and maximums
+        and any(low > high for low, high in zip(minimums, maximums))
+    ):
+        raise SpendProfileError("A minimum is more than its maximum.")
+
+
+def profile_from_percentages(count, minimums, maximums, start, end, allocation):
+    """Equal-length periods from ``start`` to ``end`` (inclusive), each with
+    its percentage of the whole ``allocation`` as its minimum and maximum, as
+    the profile's JSON."""
+    days = (end - start).days + 1
+    if days < count:
+        raise SpendProfileError("There are fewer days in the award than periods.")
+    total = float(allocation.size)
+    profile = []
+    for index in range(count):
+        entry = {
+            "from": (
+                start + datetime.timedelta(days=(index * days) // count)
+            ).isoformat()
+        }
+        for name, values in (("minimum", minimums), ("maximum", maximums)):
+            if values:
+                entry[name] = _amount_text(
+                    _round2(values[index] / 100 * total), allocation.units
+                )
+        profile.append(entry)
+    return normalise(profile)
+
+
+def call_default_profile(remote_allocation) -> list | None:
+    """The profile a new award starts with, from the default of the call its
+    project was awarded from; None if there is none, or it cannot be applied
+    to this award (said in the log)."""
+    project = remote_allocation.project
+    if project is None:
+        return None
+    default = (
+        models.CallSpendProfileDefault.objects.filter(
+            call__round__proposal__project=project
+        )
+        .order_by("-call__round__proposal__created")
+        .first()
+    )
+    if default is None:
+        return None
+    try:
+        details = remote_allocation.get_project_details()
+    except Exception as e:  # noqa: BLE001 - a default never stops an award
+        logger.warning(
+            "Call %s's default spend profile not applied to %s: its award "
+            "details could not be read (%s).",
+            default.call.uuid.hex,
+            remote_allocation,
+            e,
+        )
+        return None
+    start = getattr(details, "start_date", None)
+    end = getattr(details, "end_date", None)
+    allocation = getattr(details, "allocation", None)
+    if start is None or end is None or allocation is None:
+        logger.warning(
+            "Call %s's default spend profile not applied to %s: the award has "
+            "no start date, end date or allocation.",
+            default.call.uuid.hex,
+            remote_allocation,
+        )
+        return None
+    try:
+        validate_pattern(default.count, default.minimums, default.maximums)
+        profile = profile_from_percentages(
+            default.count, default.minimums, default.maximums, start, end, allocation
+        )
+    except SpendProfileError as e:
+        logger.warning(
+            "Call %s's default spend profile not applied to %s: %s",
+            default.call.uuid.hex,
+            remote_allocation,
+            e,
+        )
+        return None
+    first_ends = periods(profile, end)[0]["to"]
+    if first_ends is not None and first_ends < today():
+        # The edit rules would fix that period at once, and charge its
+        # minimum: the allocator sets this award's profile by hand.
+        logger.warning(
+            "Call %s's default spend profile not applied to %s: its first "
+            "period (to %s) has already ended.",
+            default.call.uuid.hex,
+            remote_allocation,
+            first_ends,
+        )
+        return None
+    return profile
 
 
 def periods(raw, end_date=None) -> list[dict]:
