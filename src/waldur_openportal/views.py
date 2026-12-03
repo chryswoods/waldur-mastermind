@@ -25,7 +25,9 @@ from waldur_core.core.enums import ReviewStates
 from waldur_core.core.permissions import IsAdminOrReadOnly
 from waldur_core.core.serializers import ReviewCommentSerializer
 from waldur_core.core.validators import StateValidator
+from waldur_core.permissions.enums import PermissionEnum
 from waldur_core.permissions.fixtures import ServiceProviderRole
+from waldur_core.permissions.utils import permission_factory
 from waldur_core.structure import filters as structure_filters
 from waldur_core.structure import models as structure_models
 from waldur_core.structure import permissions as structure_permissions
@@ -33,6 +35,8 @@ from waldur_core.structure import views as structure_views
 from waldur_core.structure.filters import GenericRoleFilter
 from waldur_core.structure.managers import filter_queryset_for_user
 from waldur_core.structure.permissions import IsAdminOrOwner, _has_owner_access
+from waldur_mastermind.proposal import models as proposal_models
+from waldur_mastermind.proposal.permissions import CALL_PERMISSION_SOURCES
 
 from . import (
     config,
@@ -2380,3 +2384,59 @@ class ManagedProjectAuditEntryViewSet(core_views.ActionsViewSet):
                 destination__in=accessible_managed.values("destination"),
             )
         ).order_by("-timestamp")
+
+
+class CallSpendProfileDefaultViewSet(viewsets.GenericViewSet):
+    """A call's default spend profile, by call UUID: worked out into each
+    award's own profile when the award is created. Set by those who manage
+    the call."""
+
+    lookup_field = "uuid"
+    serializer_class = serializers.CallSpendProfileDefaultSerializer
+    queryset = proposal_models.Call.objects.all()
+    permission_classes = (permissions.IsAuthenticated,)
+
+    def get_queryset(self):
+        return filter_queryset_for_user(super().get_queryset(), self.request.user)
+
+    def _check_manage(self, request, call):
+        permission_factory(PermissionEnum.UPDATE_CALL, CALL_PERMISSION_SOURCES)(
+            request, self, call
+        )
+
+    @extend_schema(responses=serializers.CallSpendProfileDefaultSerializer)
+    def retrieve(self, request, uuid=None):
+        return Response(self.get_serializer(self.get_object()).data)
+
+    @extend_schema(
+        request=serializers.CallSpendProfileDefaultSerializer,
+        responses=serializers.CallSpendProfileDefaultSerializer,
+    )
+    def update(self, request, uuid=None):
+        call = self.get_object()
+        self._check_manage(request, call)
+        serializer = self.get_serializer(call, data=request.data)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        logger.info(
+            "Call %s default spend profile set by %s: %s periods, minimums %s, "
+            "maximums %s.",
+            call.uuid.hex,
+            request.user.username,
+            serializer.validated_data["count"],
+            serializer.validated_data["minimums"],
+            serializer.validated_data["maximums"],
+        )
+        return Response(serializer.data)
+
+    @extend_schema(request=None, responses={status.HTTP_204_NO_CONTENT: None})
+    def destroy(self, request, uuid=None):
+        call = self.get_object()
+        self._check_manage(request, call)
+        models.CallSpendProfileDefault.objects.filter(call=call).delete()
+        logger.info(
+            "Call %s default spend profile removed by %s.",
+            call.uuid.hex,
+            request.user.username,
+        )
+        return Response(status=status.HTTP_204_NO_CONTENT)

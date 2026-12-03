@@ -44,6 +44,35 @@ The site uses the controls it holds when they act: a new cap applies at
 the next limit sync, and a period's forfeit is worked out from the
 minimums as they stand when it ends.
 
+## A call's default profile
+
+A call can give its awards a starting profile
+(`CallSpendProfileDefault`, set by those who manage the call through
+`GET`/`PUT`/`DELETE /api/openportal-call-spend-profiles/<call_uuid>/`). It is
+the shape HomePort's percentage editor uses: a number of equal periods
+(`count`, 1 to 24), and each period's minimum and maximum as a percentage of
+the awarded amount (`minimums`, `maximums`; empty for none). Each list adds
+up to no more than 100, and no minimum is above its maximum.
+
+When the awarding portal creates an award for a project awarded from the
+call (`remote_project_service.get_or_create_remote_project`), the default
+is worked out with the editor's arithmetic
+(`spend_profiles.call_default_profile`): the award's start to end date is
+divided into `count` equal periods, and each control is its percentage of
+the award's allocation, to hundredths, in its units. The result is the
+award's own, ordinary profile: changing the call's default, or the award's
+allocation, does not change it, and the allocator edits it like any other.
+
+It is not applied, and the award is created without a profile for the
+allocator to set by hand, when:
+
+- the award has no start date, end date or allocation;
+- its first period would already have ended (the edit rules would fix that
+  period at once, and its minimum would be charged);
+- working it out fails for any other reason.
+
+Each of these is logged. An award that exists already is never given one.
+
 ## The rules both portals agree
 
 **The award's allocation is never changed by a profile.** Every charge

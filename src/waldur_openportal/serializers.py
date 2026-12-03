@@ -1526,3 +1526,75 @@ class ProjectEmailPolicyResponseSerializer(rf_serializers.Serializer):
         child=rf_serializers.CharField(),
         allow_null=True,
     )
+
+
+class CallSpendProfileDefaultSerializer(rf_serializers.Serializer):
+    """A call's default spend profile, in the shape HomePort's percentage
+    editor uses: ``count`` equal periods over each award, and each period's
+    minimum and maximum as a percentage of the awarded amount. Worked out
+    into an award's own profile when the award is created. ``count`` is null
+    when the call has none."""
+
+    call_uuid = rf_serializers.SerializerMethodField()
+    count = rf_serializers.IntegerField(
+        min_value=1,
+        max_value=spend_profiles.MAX_PATTERN_PERIODS,
+        allow_null=True,
+        help_text="How many equal-length periods each award is divided into.",
+    )
+    minimums = rf_serializers.ListField(
+        child=rf_serializers.FloatField(min_value=0, max_value=100),
+        allow_empty=True,
+        required=False,
+        default=list,
+        help_text="Each period's minimum as a percentage of the awarded amount; "
+        "empty for no minimums.",
+    )
+    maximums = rf_serializers.ListField(
+        child=rf_serializers.FloatField(min_value=0, max_value=100),
+        allow_empty=True,
+        required=False,
+        default=list,
+        help_text="Each period's maximum as a percentage of the awarded amount; "
+        "empty for no maximums.",
+    )
+
+    def get_call_uuid(self, call) -> str:
+        return call.uuid.hex
+
+    def to_representation(self, call):
+        default = models.CallSpendProfileDefault.objects.filter(call=call).first()
+        return {
+            "call_uuid": call.uuid.hex,
+            "count": default.count if default else None,
+            "minimums": default.minimums if default else [],
+            "maximums": default.maximums if default else [],
+        }
+
+    def validate(self, attrs):
+        if attrs.get("count") is None:
+            raise rf_exceptions.ValidationError(
+                {
+                    "count": "Give the number of periods; to remove the default, "
+                    "delete it."
+                }
+            )
+        try:
+            spend_profiles.validate_pattern(
+                attrs["count"], attrs["minimums"], attrs["maximums"]
+            )
+        except spend_profiles.SpendProfileError as e:
+            raise rf_exceptions.ValidationError({"non_field_errors": [str(e)]})
+        return attrs
+
+    def save(self, **kwargs):
+        call = self.instance
+        models.CallSpendProfileDefault.objects.update_or_create(
+            call=call,
+            defaults={
+                "count": self.validated_data["count"],
+                "minimums": self.validated_data["minimums"],
+                "maximums": self.validated_data["maximums"],
+            },
+        )
+        return call
