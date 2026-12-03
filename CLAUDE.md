@@ -339,6 +339,7 @@ Detailed guides are in `docs/guides/`:
 - **Resource Projects**: `resource-projects.md` - ResourceProject model, offering roles, invitations, and RoleAvailability
 - **Award Spend Profiles**: `award-spend-profiles.md` - Dated minimum/maximum spends on an award: rules and enforcement
 - **Proposal Forms**: `proposal-forms.md` - Formbricks application flows (fork-only): setup, flows, API, security
+- **AI Reporting**: `ai-reporting.md` - How AI reporting and its harness fit together, settings, time limits, operations
 - **Build Commands**: `build-commands.md` - Test/lint/build commands
 - **OpenAPI Schema**: `openapi.md` - drf-spectacular customization patterns
 
