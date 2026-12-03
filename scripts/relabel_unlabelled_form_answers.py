@@ -11,6 +11,8 @@ of the flow it syncs. An answer keeps its raw id (e.g.
 - [NOT A QUESTION NOW]  the survey has no question with that id any more
                 (removed or replaced after the answer was given), so no
                 label can be had from Formbricks;
+- [EMPTY LABEL IN SURVEY]  the question is there, but its headline gives no
+                text, so there is no label to store;
 - [MISSED]      the survey does have the question: a relabel just did not
                 reach this response.
 
@@ -60,6 +62,26 @@ def where_in(value, target, path=""):
     return found
 
 
+def stored_state(response, question_id):
+    label = (response.question_labels or {}).get(question_id)
+    if label is None:
+        return "missing"
+    return "empty" if not label else ("= id" if label == question_id else "set")
+
+
+def describe(headline, label):
+    """The shape of a question's headline, not its text."""
+    if label:
+        return f"set ({len(label)} chars)"
+    if isinstance(headline, dict):
+        sizes = {
+            k: len(v or "") if isinstance(v, str) else type(v).__name__
+            for k, v in headline.items()
+        }
+        return f"EMPTY, headline keys/raw lengths {sizes}"
+    return f"EMPTY, headline {type(headline).__name__}"
+
+
 def unlabelled(response):
     answers = responses._answers(response.raw_response)
     labels = response.question_labels or {}
@@ -88,6 +110,14 @@ for survey_id, items in gaps.items():
     try:
         survey = client.get_survey_definition(survey_id)
         live = {q["id"]: q["label"] for q in client.survey_questions(survey)}
+        kinds = {q["id"]: q["type"] for q in client.survey_questions(survey)}
+        raw = {
+            e["id"]: e
+            for e in [
+                el for b in survey.get("blocks") or [] for el in b.get("elements") or []
+            ]
+            + list(survey.get("questions") or [])
+        }
     except (client.FormbricksError, KeyError, TypeError, AttributeError) as e:
         survey, live = None, None
         print(
@@ -115,6 +145,13 @@ for survey_id, items in gaps.items():
             elif question_id in live:
                 cause = (
                     "[OLD SURVEY] labellable" if not in_flow else "[MISSED] labellable"
+                )
+                if not live[question_id]:
+                    cause = "[EMPTY LABEL IN SURVEY]"
+                cause += (
+                    f" - type {kinds.get(question_id) or '?'}, stored label "
+                    f"{stored_state(response, question_id)}, live label "
+                    f"{describe(raw.get(question_id, {}).get('headline'), live[question_id])}"
                 )
             else:
                 paths = where_in(survey, question_id)
