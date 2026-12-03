@@ -148,6 +148,7 @@ class PrefillTest(TestCase):
                 "q_files": [{"url": "x"}],
                 "proposal_uuid": "abc",
                 "redirect_token": "secret",
+                "welcomeCard": "clicked",
             }
         )
         self.assertEqual(

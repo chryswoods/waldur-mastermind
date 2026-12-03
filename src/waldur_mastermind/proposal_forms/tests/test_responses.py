@@ -671,3 +671,46 @@ class LabelsTest(FormsResponseBase):
         ):
             sync.sync_flow(self.flow, "https://api.example.com/")
         self.assertEqual(self.stored().question_labels, {"q1": "Why do you need it?"})
+
+
+class WelcomeCardTest(FormsResponseBase):
+    """Formbricks records a click on a survey's welcome card in the
+    response's data, as "welcomeCard". It is not an answer: it is not shown,
+    labelled or prefilled, and does not make Waldur read the survey."""
+
+    def stored(self):
+        return self.proposal.form_step_responses.get()
+
+    def test_a_response_is_taken_without_it(self):
+        self.assertEqual(
+            responses.apply_response(
+                record(self.issue(), {"q1": "Yes", "welcomeCard": "clicked"})
+            ),
+            "applied",
+        )
+        self.assertEqual(self.stored().raw_response, {"q1": "Yes"})
+        client.get_survey_definition.assert_not_called()
+
+    def test_one_stored_before_is_not_shown(self):
+        responses.apply_response(record(self.issue()))
+        models.FormStepResponse.objects.update(
+            raw_response={"q1": "Yes", "welcomeCard": "clicked"}
+        )
+        [shown] = responses.serialize_form_responses(self.proposal, self.flow.steps)
+        self.assertEqual(
+            [q["question_id"] for q in shown["questions"]],
+            ["q1"],
+        )
+
+    def test_a_response_stored_with_it_is_unchanged_when_sent_again(self):
+        link = self.issue()
+        responses.apply_response(record(link))
+        models.FormStepResponse.objects.update(
+            raw_response={"q1": "Yes", "welcomeCard": "clicked"}
+        )
+        self.assertEqual(
+            responses.apply_response(
+                record(link, {"q1": "Yes", "welcomeCard": "clicked"})
+            ),
+            "unchanged",
+        )

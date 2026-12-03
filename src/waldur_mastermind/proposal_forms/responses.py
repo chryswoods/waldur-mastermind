@@ -343,7 +343,7 @@ def relabel_survey_responses(survey_id, labels) -> int:
 
 
 def _answers(data) -> dict:
-    return {k: v for k, v in (data or {}).items() if k not in client.HIDDEN_FIELD_KEYS}
+    return {k: v for k, v in (data or {}).items() if k not in client.NOT_ANSWER_KEYS}
 
 
 def apply_response(record: dict) -> str:
@@ -447,7 +447,9 @@ def apply_response(record: dict) -> str:
                 transaction.on_commit(lambda: write_identity(response_id, identity))
 
         answers = _answers(record.get("data"))
-        if is_current and current.raw_response == answers:
+        # Compared without what is not an answer: a response stored before
+        # Waldur left something out (welcomeCard) is still the same answers.
+        if is_current and _answers(current.raw_response) == answers:
             # The answers stand, but their labels may have been missing (a
             # question added before the last Sync): give them those now.
             changes = relabelled(current, labels)

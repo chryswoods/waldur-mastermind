@@ -86,6 +86,13 @@ HIDDEN_FIELD_KEYS = frozenset(
     }
 )
 
+# What Formbricks itself records in a response's data alongside the answers:
+# "welcomeCard" is a click on the survey's welcome card.
+FORMBRICKS_INTERNAL_KEYS = frozenset({"welcomeCard"})
+
+# Everything in a response's data that is not an answer.
+NOT_ANSWER_KEYS = HIDDEN_FIELD_KEYS | FORMBRICKS_INTERNAL_KEYS
+
 
 def prefill_from_answers(answers: dict) -> dict:
     """Earlier answers as URL prefill parameters, for editing a form.
@@ -97,7 +104,7 @@ def prefill_from_answers(answers: dict) -> dict:
     """
     prefill = {}
     for question_id, answer in answers.items():
-        if question_id in HIDDEN_FIELD_KEYS:
+        if question_id in NOT_ANSWER_KEYS:
             continue
         if isinstance(answer, bool):
             continue
