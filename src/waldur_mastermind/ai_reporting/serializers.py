@@ -69,6 +69,9 @@ class ReportingFileListSerializer(ReportingFileSerializer):
 class ReportingMessageSerializer(serializers.ModelSerializer):
     session = serializers.SlugRelatedField(slug_field="uuid", read_only=True)
     files = ReportingFileSerializer(many=True, read_only=True)
+    # A JSONField holding the names of the files the answer added; declared so
+    # the schema (and the generated client) types it as a list of strings.
+    new_files = serializers.ListField(child=serializers.CharField(), read_only=True)
 
     class Meta:
         model = models.ReportingMessage
