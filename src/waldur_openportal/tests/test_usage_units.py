@@ -145,3 +145,53 @@ class SiteReportIsInTheAwardsUnitTest(TestCase):
         )
         self.assertEqual(report.unit.name, "GPUHR")
         self.assertAlmostEqual(report.total().value, 31 * 4.0)
+
+
+class ComponentsAreInTheClustersUnitTest(TestCase):
+    """A site's report to the awarding portal is converted to the award's
+    unit (openportal convert), which leaves each component in the cluster's
+    node-hours; before units, scale_total did the same, scaling the total
+    only. So a month cached before units is read the same way, its
+    components in node-hours, and combines with months cached after."""
+
+    def month(self, month, legacy):
+        start = datetime.date(2027, month, 1)
+        report = openportal.ProjectUsageReport(
+            openportal.ProjectIdentifier(IDENTIFIER), unit=openportal.UsageUnit("NHR")
+        )
+        daily = openportal.DailyProjectUsageReport()
+        daily.add_usage("alice", openportal.Usage.from_hours(1))
+        daily.add_component_usage("cpu", "alice", openportal.Usage.from_hours(1))
+        daily.add_component_usage("memory", "alice", openportal.Usage.from_hours(2))
+        daily.set_complete()
+        report.add_report(start, daily)
+        if legacy:
+            report.scale_total(128)
+            data = json.loads(report.to_json())
+            data.pop("usage_unit", None)
+        else:
+            report.convert(openportal.UsageUnit("COREHR"), 128)
+            data = json.loads(report.to_json())
+        return models.CachedProjectUsageReport(
+            year=2027,
+            month=month,
+            project_identifier=IDENTIFIER,
+            resource=DESTINATION,
+            report=data,
+        ).get_report("COREHR")
+
+    def test_an_old_months_components_are_node_hours(self):
+        old = self.month(3, legacy=True)
+        self.assertEqual(old.unit.name, "COREHR")
+        self.assertAlmostEqual(old.total().value, 128.0)
+        self.assertEqual(old.component_unit("cpu").name, "NHR")
+        self.assertEqual(old.component_unit("memory").name, "NHR")
+
+    def test_months_before_and_after_units_combine(self):
+        combined = openportal.ProjectUsageReport.combine(
+            [self.month(3, legacy=True), self.month(4, legacy=False)]
+        )
+        self.assertEqual(combined.unit.name, "COREHR")
+        self.assertAlmostEqual(combined.total().value, 256.0)
+        self.assertAlmostEqual(combined.component_total("memory").value, 4.0)
+        self.assertEqual(combined.component_unit("memory").name, "NHR")

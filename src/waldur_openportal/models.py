@@ -930,10 +930,25 @@ def declare_time_unit(report, time_unit: str = "NHR") -> None:
     """Declare a report from before units (openportal 0.95) to be in
     ``time_unit``. Every such report was time, 3600 counts per hour, so a
     unit that is not time (a currency award) falls back to NHR. A report with
-    a unit is left alone."""
+    a unit is left alone.
+
+    Its components stay in the cluster's node-hours: before units the site
+    scaled only the total to the award's unit (scale_total), as convert does
+    now, so a month cached before units combines with one cached after. They
+    are given their unit first, while the report has none: once it has one,
+    their figures are in it and cannot be given another."""
     if report.unit is not None:
         return
     name = usage_unit_name(time_unit)
+    try:
+        unit = openportal.UsageUnit(name)
+        if not unit.is_time:
+            raise ValueError(name)
+    except (ValueError, AttributeError):
+        name = "NHR"
+    if name != "NHR":
+        for component in report.components:
+            report.set_component_unit(component, openportal.UsageUnit("NHR"))
     try:
         report.set_time_unit(name)
     except ValueError:
