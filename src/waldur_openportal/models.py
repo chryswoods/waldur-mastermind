@@ -955,6 +955,25 @@ def declare_time_unit(report, time_unit: str = "NHR") -> None:
         report.set_time_unit("NHR")
 
 
+def _declared_whole(report) -> bool:
+    """Whether a report with a unit is one from before units (openportal
+    0.95) that was declared in an award's unit as a whole, components
+    included, before declare_time_unit kept them in node-hours.
+
+    A site's report converted to an award's unit always gives its components
+    a unit of their own (the cluster's), so one in a time unit other than
+    node-hours, with components and not one of them with a unit of its own,
+    can only be such a report."""
+    unit = report.unit
+    return (
+        unit is not None
+        and unit.is_time
+        and unit.name != "NHR"
+        and bool(report.components)
+        and not report.component_units
+    )
+
+
 class CachedProjectUsageReport(models.Model):
     """
     Caches the full ProjectUsageReport JSON from OpenPortal for a given
@@ -984,10 +1003,23 @@ class CachedProjectUsageReport(models.Model):
         (openportal 0.95) is declared ``time_unit`` as it is read: every
         report from before units was time, 3600 counts per hour. On a site
         that is NHR (the cluster's node-seconds); on an awarding portal it is
-        the award's unit, which the site scaled to. Not written back."""
+        the award's unit, which the site scaled to. Not written back.
+
+        One that was declared in the award's unit as a whole before it was
+        stored (_declared_whole) is read the same way, its components in the
+        cluster's node-hours."""
         report = openportal.ProjectUsageReport.from_json(json.dumps(self.report))
         if report.unit is None:
             declare_time_unit(report, time_unit)
+        elif _declared_whole(report):
+            # A report from before units that was given the award's unit
+            # before it was stored, components and all: read it as one from
+            # before units.
+            data = dict(self.report)
+            data.pop("usage_unit", None)
+            unit = report.unit.name
+            report = openportal.ProjectUsageReport.from_json(json.dumps(data))
+            declare_time_unit(report, unit)
         return report
 
     def __str__(self):
