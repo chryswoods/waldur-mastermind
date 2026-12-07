@@ -470,6 +470,13 @@ MERGE_COVERAGE: dict[str, CoverageEntry] = _entries(
         kind=M2M,
         area=AREA_OFFERING_CONFIGURATION,
     ),
+    E(
+        "waldur_openportal.AllocationBlock.offering",
+        REPOINT,
+        "An organisation's budget for its awards on the site; its awards are "
+        "members by offering, so the block follows them to the target.",
+        area=AREA_OFFERING_CONFIGURATION,
+    ),
     # Invoices: historical snapshots, rewritten per the merge's invoice policy.
     E(
         "invoices.InvoiceItem.plan_component",
