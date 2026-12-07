@@ -24,8 +24,8 @@ September 2027. Code: `src/waldur_openportal/allocation_blocks.py`, model
   to bring awards already running into it.
 - **No award left behind.** A new block, or new dates for one, is refused if
   it would leave one of the organisation's live awards on the site in none
-  of its blocks (one that started before every block, in a gap between them,
-  or without a start date), or, for a new block, running past the block's
+  of its blocks (one that joined the site before every block or in a gap
+  between them), or, for a new block, running past the block's
   end. Live means not terminated and the project not ended; awards without
   the site do not count. The refusal lists the awards. Only what the change
   would cause is refused: awards already in no block before it are left to
@@ -36,8 +36,19 @@ September 2027. Code: `src/waldur_openportal/allocation_blocks.py`, model
 
 An award is an OpenPortal-Remote resource, and its allocation is the
 resource's `allocation` option. It belongs to the block of its organisation
-and site whose window holds its project's start date. Blocks on a site do
-not overlap, so that is the only one, and nothing else is stored.
+and site whose window holds the date it **joined the site**: the later of
+its project's start date and the first time the project held the site (its
+earliest resource on the offering, removed ones included). Blocks on a site
+do not overlap, so that is the only one, and nothing else is stored.
+
+- **Sticky.** Removing the site from a project and adding it again keeps the
+  award in the same block, so one award's time on a site never spans two
+  blocks. To continue in a new block, the award is re-made (a new project
+  with new dates) and the site added there.
+- **Removed awards still count.** A terminated award stays in its block and
+  takes from it what it used; its unused allocation is free again.
+- **A project may start before its block** if it only takes the site within
+  it, as long as it ends by the block's end while it holds the site.
 
 ## The rules
 
@@ -46,12 +57,19 @@ marketplace `Resource`), so every path is covered: API orders, awards made
 from a call, option updates directly or by order, and admin edits. Where
 the organisation has blocks on the site:
 
-1. A **new award** must start and end within one block: its project's start
-   date in the window, and its end date no later than the block's.
+1. A **new award** must join the site within a block, and its project end
+   no later than the block's end.
 2. An award may not take its block **over budget**: all its awards'
    allocations together may not exceed the block's amount.
 3. An award may not be **reduced below what it has used**. Unspent
    allocation moves between awards by reducing one, then raising another.
+
+4. While a project holds the site, its **end date** may not move past its
+   block's end (nor be removed), and no change of its **start date** may
+   move one of its awards, removed ones included, to another block or out
+   of one. A change that brings an award that lay in no block into one must
+   fit that block's end and budget. Once the site is removed, the project's
+   dates are free (the removed award stays where it was).
 
 A refusal is a 400 that says why, with the figures in the site's unit.
 Any other save of an award is let through, so an award brought in over
@@ -77,6 +95,19 @@ API and the admin both check), and a block with awards cannot be removed.
 
 List an organisation's blocks with `?customer_uuid=`; one card per block
 (per site) on the organisation dashboard.
+
+`GET /api/openportal-allocation-blocks/project_dates/?project_uuid=`, for
+anyone who can see the project, says whether its awards are in blocks and
+what dates it may take, so a date editor can limit them:
+
+- `earliest_start_date`, `latest_start_date`: bounds on the start date that
+  keep each award in its block (null where there is none: an award that
+  joined its site after its block started does not limit how early the
+  project may start);
+- `latest_end_date`: the latest end date (exclusive) while it holds a site in
+  a block, and `end_date_required`;
+- `blocks`: each award's block, when the award joined its site, and whether
+  it still holds the site.
 
 ## Bringing existing awards in
 

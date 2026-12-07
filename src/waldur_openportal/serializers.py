@@ -1696,8 +1696,15 @@ class AllocationBlockAwardSerializer(rf_serializers.Serializer):
     project_name = rf_serializers.CharField()
     start_date = rf_serializers.DateField(allow_null=True)
     end_date = rf_serializers.DateField(allow_null=True)
+    joined = rf_serializers.DateField(
+        help_text="When the award joined the site: the later of its project's "
+        "start date and the first time the project held the site. It decides "
+        "the award's block."
+    )
     state = rf_serializers.CharField()
-    allocation = rf_serializers.FloatField()
+    allocation = rf_serializers.FloatField(
+        help_text="Its allocation; for a removed award, what it used."
+    )
     spent = rf_serializers.FloatField()
 
 
@@ -1730,3 +1737,41 @@ class AllocationBlockSummarySerializer(rf_serializers.Serializer):
     )
     award_count = rf_serializers.IntegerField()
     awards = AllocationBlockAwardSerializer(many=True)
+
+
+class ProjectAllocationBlockSerializer(rf_serializers.Serializer):
+    """An allocation block one of a project's awards is in."""
+
+    uuid = rf_serializers.CharField()
+    name = rf_serializers.CharField()
+    offering_uuid = rf_serializers.CharField()
+    offering_name = rf_serializers.CharField()
+    start_date = rf_serializers.DateField()
+    end_date = rf_serializers.DateField(help_text="Exclusive.")
+    resource_uuid = rf_serializers.CharField(help_text="The award on that site.")
+    joined = rf_serializers.DateField(
+        help_text="When the award joined the site, which decides its block."
+    )
+    live = rf_serializers.BooleanField(
+        help_text="False once the site has been removed from the project."
+    )
+
+
+class ProjectAllocationDatesSerializer(rf_serializers.Serializer):
+    """What dates a project may take, given its awards' allocation blocks."""
+
+    project_uuid = rf_serializers.CharField()
+    in_allocation_block = rf_serializers.BooleanField()
+    earliest_start_date = rf_serializers.DateField(
+        allow_null=True, help_text="Its start date may not be earlier; null if free."
+    )
+    latest_start_date = rf_serializers.DateField(
+        allow_null=True, help_text="Its start date may not be later; null if free."
+    )
+    latest_end_date = rf_serializers.DateField(
+        allow_null=True,
+        help_text="Its end date (exclusive) may not be later while it holds a "
+        "site in a block; null if free.",
+    )
+    end_date_required = rf_serializers.BooleanField()
+    blocks = ProjectAllocationBlockSerializer(many=True)

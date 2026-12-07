@@ -1,3 +1,4 @@
+import datetime
 import json
 import logging
 import re
@@ -9,6 +10,7 @@ from django.core.exceptions import ValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models, transaction
 from django.db.models import F
+from django.db.models.functions import Greatest, TruncDate
 from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 from model_utils import FieldTracker
@@ -4215,6 +4217,41 @@ def site_unit(offering) -> str:
     return unit or "NHR"
 
 
+def awards_with_joined(queryset):
+    """Annotate awards (OpenPortal-Remote resources) with ``first_held``, when
+    their project first held the site (its earliest resource on the offering,
+    removed ones included), and ``joined``: the later of that day (UTC) and
+    the project's start date. ``joined`` decides an award's allocation block;
+    it is sticky, as removing the site and adding it again keeps it."""
+    first = (
+        marketplace_models.Resource.objects.filter(
+            project=models.OuterRef("project"), offering=models.OuterRef("offering")
+        )
+        .order_by()
+        .values("project")
+        .annotate(first=models.Min("created"))
+        .values("first")
+    )
+    return queryset.annotate(first_held=models.Subquery(first)).annotate(
+        joined=Greatest(
+            "project__start_date", TruncDate("first_held", tzinfo=datetime.UTC)
+        )
+    )
+
+
+def joined_date(resource, start_date=None) -> "datetime.date | None":
+    """The date an award joined its site (see awards_with_joined), for one
+    award, saved or not. ``start_date`` stands in for its project's start date
+    (to try a new one); a new award, first on the site, holds it from today."""
+    first = marketplace_models.Resource.objects.filter(
+        project_id=resource.project_id, offering_id=resource.offering_id
+    ).aggregate(first=models.Min("created"))["first"]
+    now = timezone.now()
+    held = (first if first is not None else now).astimezone(datetime.UTC).date()
+    start = start_date if start_date is not None else resource.project.start_date
+    return max(d for d in (start, held) if d is not None)
+
+
 class AllocationBlock(core_models.UuidMixin, models.Model):
     """A budget an organisation (a HEC) allocates to its awards on one
     OpenPortal-Remote site, between two dates.
@@ -4299,12 +4336,12 @@ class AllocationBlock(core_models.UuidMixin, models.Model):
             self._check_awards_fit()
 
     def _check_awards_fit(self):
-        """Refuse a new block, or new dates, that would leave one of the
-        organisation's live awards on the site behind: in none of its blocks,
-        or (for a new block) running past this one's end. An award is live
-        unless it is terminated or its project has ended; awards without this
-        site are not affected. Only what this change would cause is refused,
-        so awards left behind before it are left to the report."""
+        """Refuse a new block, or new dates for one, that would leave one of
+        the organisation's live awards on the site behind: in none of its
+        blocks, or (for a new block) running past this one's end. An award
+        is live unless it is terminated or its project has ended; awards
+        without this site are not affected. Only what this change would cause
+        is refused, so awards left behind before it are left to the report."""
         before = list(
             AllocationBlock.objects.filter(
                 customer_id=self.customer_id, offering_id=self.offering_id
@@ -4318,10 +4355,13 @@ class AllocationBlock(core_models.UuidMixin, models.Model):
         def in_a_block(day, windows):
             return day is not None and any(s <= day < e for s, e in windows)
 
-        today = timezone.now().date()
+        today = timezone.now().astimezone(datetime.UTC).date()
         live = (
-            marketplace_models.Resource.objects.filter(
-                offering_id=self.offering_id, project__customer_id=self.customer_id
+            awards_with_joined(
+                marketplace_models.Resource.objects.filter(
+                    offering_id=self.offering_id,
+                    project__customer_id=self.customer_id,
+                )
             )
             .exclude(state=marketplace_models.Resource.States.TERMINATED)
             .filter(
@@ -4329,18 +4369,17 @@ class AllocationBlock(core_models.UuidMixin, models.Model):
                 | models.Q(project__end_date__gt=today)
             )
             .select_related("project")
-            .order_by("project__start_date", "id")
+            .order_by("joined", "id")
         )
         windows_before = [(s, e) for _pk, s, e in before]
         left_behind, ends_late = [], []
         for award in live:
-            start = award.project.start_date
-            if not in_a_block(start, after):
-                if not windows_before or in_a_block(start, windows_before):
+            if not in_a_block(award.joined, after):
+                if not windows_before or in_a_block(award.joined, windows_before):
                     left_behind.append(award)
             elif (
                 self.pk is None
-                and self.start_date <= start < self.end_date
+                and self.start_date <= award.joined < self.end_date
                 and (
                     award.project.end_date is None
                     or award.project.end_date > self.end_date
@@ -4369,7 +4408,7 @@ class AllocationBlock(core_models.UuidMixin, models.Model):
                         "count": len(left_behind),
                         "awards": describe(
                             left_behind,
-                            lambda a: f"starts {a.project.start_date or 'no start date'}",
+                            lambda a: f"joined the site {a.joined or 'on no date'}",
                         ),
                     }
                 }

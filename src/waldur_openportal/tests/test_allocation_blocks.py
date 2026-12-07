@@ -20,6 +20,7 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.test import APIClient
 
 from waldur_core.permissions.fixtures import CustomerRole
+from waldur_core.structure.models import Project
 from waldur_core.structure.tests import factories as structure_factories
 from waldur_mastermind.marketplace import models as marketplace_models
 from waldur_mastermind.marketplace.tests import factories as marketplace_factories
@@ -30,8 +31,14 @@ START = datetime.date(2026, 10, 1)
 END = datetime.date(2027, 10, 1)  # exclusive: the last day is 30 Sep 2027
 
 
+TODAY = "2026-12-07"
+
+
 class AllocationBlockTestBase(TestCase):
     def setUp(self):
+        freezer = freeze_time(TODAY)
+        freezer.start()
+        self.addCleanup(freezer.stop)
         self.hec = structure_factories.CustomerFactory()
         self.site = self.offering(unit="COREHR")
         self.block = models.AllocationBlock.objects.create(
@@ -137,13 +144,21 @@ class NewAwardTest(AllocationBlockTestBase):
 
     def test_an_award_must_lie_within_a_block(self):
         for start, end in (
-            (datetime.date(2026, 9, 1), END),  # starts before the block
             (START, datetime.date(2027, 10, 2)),  # ends after it
             (START, None),  # never ends
         ):
             with self.subTest(start=start, end=end):
                 with self.assertRaises(ValidationError):
                     self.award(10, project=self.project(start=start, end=end))
+
+    def test_nor_join_the_site_before_it(self):
+        with freeze_time("2026-09-15"):
+            with self.assertRaises(ValidationError):
+                self.award(10, project=self.project(start=datetime.date(2026, 9, 1)))
+
+    def test_a_project_that_started_before_may_take_the_site_within_it(self):
+        award = self.award(10, project=self.project(start=datetime.date(2026, 4, 1)))
+        self.assertIn(award, allocation_blocks.members(self.block))
 
     def test_the_same_end_date_as_the_block_is_within_it(self):
         self.award(10, project=self.project(end=END))
@@ -158,9 +173,18 @@ class NewAwardTest(AllocationBlockTestBase):
         self.award(250000)
         self.assertEqual(allocation_blocks.allocated(self.block), 250000)
 
-    def test_terminated_awards_do_not_count(self):
-        self.award(200000, state=marketplace_models.Resource.States.TERMINATED)
-        self.award(250000)
+    def test_a_removed_award_counts_what_it_used(self):
+        removed = self.award(200000)
+        removed.state = marketplace_models.Resource.States.TERMINATED
+        removed.save()
+        self.usage.side_effect = lambda r: (
+            50000.0 if r.state == marketplace_models.Resource.States.TERMINATED else 0.0
+        )
+        self.assertIn(removed, allocation_blocks.members(self.block))
+        with self.assertRaises(ValidationError):
+            self.award(250000)
+        self.award(200000)
+        self.assertEqual(allocation_blocks.allocated(self.block), 250000)
 
 
 class ChangingAnAwardTest(AllocationBlockTestBase):
@@ -377,7 +401,6 @@ class AdminFormTest(AllocationBlockTestBase):
         self.assertTrue(self.form(amount=Decimal("200000")).is_valid())
 
 
-@freeze_time("2026-12-07")
 class NoAwardLeftBehindTest(AllocationBlockTestBase):
     """A new block, or new dates for one, may not leave a live award of the
     organisation on the site in none of its blocks, nor (for a new block)
@@ -398,10 +421,12 @@ class NoAwardLeftBehindTest(AllocationBlockTestBase):
             end_date=end,
         )
 
-    def old_award(self, start, end, **kwargs):
-        return self.award(
-            100, project=self.project(start, end, customer=self.other), **kwargs
-        )
+    def old_award(self, start, end, held=None, **kwargs):
+        """An award that took the site on ``held`` (its start by default)."""
+        with freeze_time(held or start):
+            return self.award(
+                100, project=self.project(start, end, customer=self.other), **kwargs
+            )
 
     def test_a_first_block_must_cover_live_awards_that_started_before_it(self):
         award = self.old_award(datetime.date(2026, 4, 1), END)
@@ -427,11 +452,15 @@ class NoAwardLeftBehindTest(AllocationBlockTestBase):
         self.old_award(datetime.date(2026, 4, 1), END, offering=self.offering())
         self.new_block(START, END).full_clean()
 
-    def test_an_award_without_a_start_date_is_left_behind(self):
-        self.old_award(None, END)
+    def test_an_award_without_a_start_date_joined_when_it_took_the_site(self):
+        self.old_award(None, END, held=datetime.date(2026, 4, 1))
         with self.assertRaises(DjangoValidationError) as e:
             self.new_block(START, END).full_clean()
-        self.assertIn("no start date", str(e.exception))
+        self.assertIn("joined the site 2026-04-01", str(e.exception))
+
+    def test_a_project_that_took_the_site_within_the_block_fits(self):
+        self.old_award(datetime.date(2026, 4, 1), END, held=datetime.date(2026, 11, 1))
+        self.new_block(START, END).full_clean()
 
     def test_the_next_block_may_follow_one_with_awards(self):
         self.award(100)  # self.hec's award in this year's block
@@ -439,7 +468,7 @@ class NoAwardLeftBehindTest(AllocationBlockTestBase):
 
     def test_moving_a_blocks_start_may_not_leave_its_awards_behind(self):
         self.award(100, project=self.project(datetime.date(2026, 11, 1), END))
-        self.block.start_date = datetime.date(2026, 12, 1)
+        self.block.start_date = datetime.date(2026, 12, 10)
         with self.assertRaises(DjangoValidationError) as e:
             self.block.full_clean()
         self.assertIn("start_date", e.exception.message_dict)
@@ -488,8 +517,9 @@ class NoAwardLeftBehindTest(AllocationBlockTestBase):
 
     def test_a_block_with_an_award_running_late_can_still_be_renamed(self):
         resource = self.award(100)
-        resource.project.end_date = datetime.date(2028, 1, 1)
-        resource.project.save()
+        Project.objects.filter(pk=resource.project.pk).update(
+            end_date=datetime.date(2028, 1, 1)
+        )  # as if from before blocks
         form = admin.AllocationBlockForm(
             data={
                 "name": "renamed",
@@ -502,3 +532,176 @@ class NoAwardLeftBehindTest(AllocationBlockTestBase):
             instance=self.block,
         )
         self.assertTrue(form.is_valid(), form.errors)
+
+
+class StickyMembershipTest(AllocationBlockTestBase):
+    """An award joins its site's block on the later of its project's start and
+    the first time it held the site, and stays there: removing the site and
+    adding it again does not move it to another block."""
+
+    def setUp(self):
+        super().setUp()
+        self.next_block = models.AllocationBlock.objects.create(
+            customer=self.hec,
+            offering=self.site,
+            name="Isambard 3, 2027-28",
+            amount=Decimal("250000"),
+            start_date=END,
+            end_date=datetime.date(2028, 10, 1),
+        )
+
+    def test_re_adding_the_site_keeps_the_award_in_its_first_block(self):
+        project = self.project()
+        first = self.award(100, project=project)
+        first.state = marketplace_models.Resource.States.TERMINATED
+        first.save()
+        # The site removed, the project's dates are free again.
+        project.end_date = datetime.date(2028, 6, 1)
+        project.save()
+        with freeze_time("2027-11-01"):
+            with self.assertRaises(ValidationError):
+                self.award(100, project=project)
+        self.assertIn(first, allocation_blocks.members(self.block))
+        self.assertFalse(allocation_blocks.members(self.next_block).exists())
+
+
+class ProjectDatesTest(AllocationBlockTestBase):
+    """While a project holds a site, its dates must keep its award in its
+    block."""
+
+    def test_the_end_may_not_move_past_the_block(self):
+        project = self.award(100).project
+        project.end_date = datetime.date(2027, 11, 1)
+        with self.assertRaises(ValidationError) as e:
+            project.save()
+        self.assertIn("end_date", e.exception.detail)
+        project.end_date = None
+        with self.assertRaises(ValidationError):
+            project.save()
+
+    def test_the_end_may_move_within_it(self):
+        project = self.award(100).project
+        project.end_date = datetime.date(2027, 6, 1)
+        project.save()
+
+    def test_once_the_site_is_removed_the_dates_are_free(self):
+        award = self.award(100)
+        award.state = marketplace_models.Resource.States.TERMINATED
+        award.save()
+        award.project.end_date = datetime.date(2028, 6, 1)
+        award.project.save()
+
+    def test_the_start_may_not_move_an_award_to_another_block(self):
+        models.AllocationBlock.objects.create(
+            customer=self.hec,
+            offering=self.site,
+            name="next",
+            amount=Decimal("250000"),
+            start_date=END,
+            end_date=datetime.date(2028, 10, 1),
+        )
+        award = self.award(100)
+        award.state = marketplace_models.Resource.States.TERMINATED
+        award.save()  # even a removed award stays in its block
+        project = award.project
+        project.start_date = datetime.date(2027, 11, 1)
+        project.end_date = datetime.date(2028, 6, 1)
+        with self.assertRaises(ValidationError) as e:
+            project.save()
+        self.assertIn("start_date", e.exception.detail)
+
+    def test_other_changes_are_not_checked(self):
+        project = self.award(100).project
+        Project.objects.filter(pk=project.pk).update(
+            end_date=datetime.date(2028, 1, 1)
+        )  # as if from before blocks
+        project.refresh_from_db()
+        project.name = "renamed"
+        project.save()
+
+    def legacy_award(self, allocation):
+        """An award from before its organisation's blocks, lying in none."""
+        other = structure_factories.CustomerFactory()
+        with freeze_time("2026-04-01"):
+            award = self.award(
+                allocation,
+                project=self.project(datetime.date(2026, 4, 1), END, customer=other),
+            )
+        block = models.AllocationBlock.objects.create(
+            customer=other,
+            offering=self.site,
+            name="block",
+            amount=Decimal("1000"),
+            start_date=START,
+            end_date=END,
+        )
+        return award, block
+
+    def test_moving_the_start_brings_a_legacy_award_into_a_block(self):
+        award, block = self.legacy_award(500)
+        award.project.start_date = START
+        award.project.save()
+        self.assertIn(award, allocation_blocks.members(block))
+
+    def test_but_only_within_its_budget(self):
+        award, _block = self.legacy_award(5000)
+        award.project.start_date = START
+        with self.assertRaises(ValidationError) as e:
+            award.project.save()
+        self.assertIn("only 1,000 COREHR left", str(e.exception))
+
+
+class ProjectDatesApiTest(AllocationBlockTestBase):
+    url = "/api/openportal-allocation-blocks/project_dates/"
+
+    def setUp(self):
+        super().setUp()
+        self.client = APIClient()
+
+    def get(self, project, user=None):
+        self.client.force_authenticate(
+            user or structure_factories.UserFactory(is_staff=True)
+        )
+        return self.client.get(self.url, {"project_uuid": project.uuid.hex})
+
+    def test_a_project_in_a_block(self):
+        project = self.project(start=datetime.date(2026, 4, 1))
+        award = self.award(100, project=project)  # joins the site today
+        response = self.get(project)
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        data = response.json()
+        self.assertTrue(data["in_allocation_block"])
+        self.assertIsNone(data["earliest_start_date"])  # it took the site later
+        self.assertEqual(data["latest_start_date"], "2027-09-30")
+        self.assertEqual(data["latest_end_date"], END.isoformat())
+        self.assertTrue(data["end_date_required"])
+        self.assertEqual(data["blocks"][0]["uuid"], self.block.uuid.hex)
+        self.assertEqual(data["blocks"][0]["resource_uuid"], award.uuid.hex)
+        self.assertEqual(data["blocks"][0]["joined"], TODAY)
+        self.assertTrue(data["blocks"][0]["live"])
+
+    def test_the_start_is_bounded_when_it_decides_the_block(self):
+        with freeze_time("2026-09-01"):
+            project = self.project(start=START)
+            award = self.award(100, project=project)
+        self.assertIn(award, allocation_blocks.members(self.block))
+        self.assertEqual(self.get(project).json()["earliest_start_date"], "2026-10-01")
+
+    def test_a_removed_award_frees_the_end(self):
+        award = self.award(100)
+        award.state = marketplace_models.Resource.States.TERMINATED
+        award.save()
+        data = self.get(award.project).json()
+        self.assertTrue(data["in_allocation_block"])
+        self.assertIsNone(data["latest_end_date"])
+        self.assertFalse(data["end_date_required"])
+        self.assertFalse(data["blocks"][0]["live"])
+
+    def test_a_project_in_no_block(self):
+        data = self.get(self.project()).json()
+        self.assertFalse(data["in_allocation_block"])
+        self.assertEqual(data["blocks"], [])
+
+    def test_only_for_those_who_can_see_the_project(self):
+        response = self.get(self.project(), user=structure_factories.UserFactory())
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)

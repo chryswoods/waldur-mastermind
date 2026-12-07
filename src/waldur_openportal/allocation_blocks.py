@@ -3,17 +3,27 @@ OpenPortal-Remote site (models.AllocationBlock).
 
 An award is an OpenPortal-Remote resource; its allocation is the resource's
 "allocation" option, in the site's unit. It belongs to the block of its
-organisation and site whose window holds its project's start date. Blocks on
-a site do not overlap, so that block is the only one.
+organisation and site whose window holds the date it joined the site: the
+later of its project's start date and the first time the project held the
+site (models.awards_with_joined). That date is sticky: removing the site and
+adding it again keeps the award in the same block. Blocks on a site do not
+overlap, so that block is the only one.
+
+A removed (terminated) award stays in its block and counts as what it used:
+its unused allocation is free again, its use is not.
 
 check() is run whenever an award's allocation is set or changed (a pre_save
 on the resource, so every path is covered: API orders, awards made from a
 call, option updates and admin edits). Where the organisation has blocks on
 the site:
 
-- a new award must start and end within one block;
+- a new award must join within a block and end by the block's end;
 - an award may not take its block over budget;
 - an award may not be reduced below what it has used.
+
+check_project_dates() is run whenever a project's dates change: while the
+project holds a site, its end may not move past its block's end, and no
+award (removed ones included) may move to another block or out of one.
 
 Any other save is let through, so an award brought in over budget can still
 be synced and reduced. Organisations without blocks on a site are not
@@ -64,26 +74,33 @@ def block_for(customer, offering, day):
 
 
 def members(block):
-    """The block's awards: the organisation's live awards on the site whose
-    project starts within the block."""
+    """The block's awards: the organisation's awards on the site that joined
+    it within the block, removed (terminated) ones included."""
     return (
-        marketplace_models.Resource.objects.filter(
-            offering=block.offering,
-            project__customer=block.customer,
-            project__start_date__gte=block.start_date,
-            project__start_date__lt=block.end_date,
+        models.awards_with_joined(
+            marketplace_models.Resource.objects.filter(
+                offering=block.offering, project__customer=block.customer
+            )
         )
-        .exclude(state=TERMINATED)
+        .filter(joined__gte=block.start_date, joined__lt=block.end_date)
         .select_related("project", "offering")
     )
 
 
+def counted(resource) -> float:
+    """What an award takes from its block: its allocation, or, once removed,
+    what it used."""
+    if resource.state == TERMINATED:
+        return award_usage(resource)
+    return allocation_of(resource.options, resource.offering) or 0.0
+
+
 def allocated(block, exclude=None) -> float:
-    """What the block's awards are allocated, all together."""
+    """What the block's awards take from it, all together."""
     awards = members(block)
     if exclude is not None:
         awards = awards.exclude(pk=exclude)
-    return sum(allocation_of(a.options, a.offering) or 0.0 for a in awards)
+    return sum(counted(a) for a in awards)
 
 
 def award_usage(resource) -> float:
@@ -126,7 +143,8 @@ def check(resource) -> None:
         return
 
     unit = models.site_unit(resource.offering)
-    block = block_for(customer, resource.offering, project.start_date)
+    joined = models.joined_date(resource)
+    block = block_for(customer, resource.offering, joined)
 
     if is_new and (
         block is None or project.end_date is None or project.end_date > block.end_date
@@ -135,10 +153,9 @@ def check(resource) -> None:
             {
                 "allocation": (
                     f"{customer.name} allocates {resource.offering.name} from "
-                    "allocation blocks, and an award must start and end within "
-                    f"one of them; this award's project runs from "
-                    f"{project.start_date or 'no start date'} to "
-                    f"{project.end_date or 'no end date'}."
+                    "allocation blocks, and an award must join the site and end "
+                    f"within one of them; this award would join it on {joined} "
+                    f"and its project ends {project.end_date or 'never'}."
                 )
             }
         )
@@ -188,6 +205,143 @@ def check_resource_allocation(sender, instance, **kwargs):
     check(instance)
 
 
+def check_project_dates(project) -> None:
+    """Refuse new dates for a project that break its awards' allocation
+    blocks: while it holds a site, its end may not move past its block's end
+    (nor be removed), and no award of it, removed ones included, may move to
+    another block or out of one. An award brought into a block by the change
+    (one that lay in none) must fit its end and budget. Raises
+    ValidationError."""
+    if project.pk is None:
+        return
+    old = (
+        type(project)
+        .objects.filter(pk=project.pk)
+        .values("start_date", "end_date")
+        .first()
+    )
+    if old is None or (
+        old["start_date"] == project.start_date and old["end_date"] == project.end_date
+    ):
+        return
+    end_changed = old["end_date"] != project.end_date
+    awards = models.awards_with_joined(
+        marketplace_models.Resource.objects.filter(
+            project_id=project.pk, offering__type=PLUGIN_NAME
+        )
+    ).select_related("offering")
+    for award in awards:
+        offering = award.offering
+        if not models.AllocationBlock.objects.filter(
+            customer_id=project.customer_id, offering=offering
+        ).exists():
+            continue
+        held = award.first_held.astimezone(datetime.UTC).date()
+        joined = max(d for d in (project.start_date, held) if d is not None)
+        was = block_for(project.customer, offering, award.joined)
+        now = block_for(project.customer, offering, joined)
+        if was is not None and now != was:
+            raise ValidationError(
+                {
+                    "start_date": (
+                        f"Its award on {offering.name} is in allocation block "
+                        f"'{was.name}' ({was.start_date} to {was.end_date}); with "
+                        f"this start date it would join the site on {joined}, "
+                        "outside that block."
+                    )
+                }
+            )
+        if award.state == TERMINATED or now is None:
+            continue
+        if (end_changed or was is None) and (
+            project.end_date is None or project.end_date > now.end_date
+        ):
+            raise ValidationError(
+                {
+                    "end_date": (
+                        f"Its award on {offering.name} is in allocation block "
+                        f"'{now.name}', which ends {now.end_date}; the project may "
+                        f"not end after that while it holds {offering.name}."
+                    )
+                }
+            )
+        if was is None:
+            others = allocated(now, exclude=award.pk)
+            mine = counted(award)
+            if others + mine > float(now.amount):
+                unit = models.site_unit(offering)
+                raise ValidationError(
+                    {
+                        "start_date": (
+                            f"With these dates its award on {offering.name} would "
+                            f"join allocation block '{now.name}', which has only "
+                            f"{_number(max(0.0, float(now.amount) - others))} {unit} "
+                            f"left, not {_number(mine)} {unit}."
+                        )
+                    }
+                )
+
+
+def check_project(sender, instance, **kwargs):
+    """pre_save on structure Project."""
+    check_project_dates(instance)
+
+
+def project_dates(project) -> dict:
+    """What dates the project may take, given its awards' allocation blocks:
+    - "earliest_start_date", "latest_start_date": bounds on its start date
+      (None where there is none) that keep each award in its block;
+    - "latest_end_date": the latest end date (exclusive, as project end
+      dates) while it holds a site in a block, and "end_date_required";
+    - "blocks": each award's block.
+    """
+    earliest_start = latest_start = latest_end = None
+    blocks = []
+    awards = (
+        models.awards_with_joined(
+            marketplace_models.Resource.objects.filter(
+                project=project, offering__type=PLUGIN_NAME
+            )
+        )
+        .select_related("offering")
+        .order_by("joined", "id")
+    )
+    for award in awards:
+        block = block_for(project.customer, award.offering, award.joined)
+        if block is None:
+            continue
+        live = award.state != TERMINATED
+        held = award.first_held.astimezone(datetime.UTC).date()
+        if held < block.start_date:
+            earliest_start = max(filter(None, (earliest_start, block.start_date)))
+        last_start = block.end_date - datetime.timedelta(days=1)
+        latest_start = min(filter(None, (latest_start, last_start)))
+        if live:
+            latest_end = min(filter(None, (latest_end, block.end_date)))
+        blocks.append(
+            {
+                "uuid": block.uuid.hex,
+                "name": block.name,
+                "offering_uuid": award.offering.uuid.hex,
+                "offering_name": award.offering.name,
+                "start_date": block.start_date,
+                "end_date": block.end_date,
+                "resource_uuid": award.uuid.hex,
+                "joined": award.joined,
+                "live": live,
+            }
+        )
+    return {
+        "project_uuid": project.uuid.hex,
+        "in_allocation_block": bool(blocks),
+        "earliest_start_date": earliest_start,
+        "latest_start_date": latest_start,
+        "latest_end_date": latest_end,
+        "end_date_required": latest_end is not None,
+        "blocks": blocks,
+    }
+
+
 def window_days(block) -> tuple[int, int]:
     """The block's length in days, and the days left from today (UTC)."""
     today = timezone.now().astimezone(datetime.UTC).date()
@@ -206,7 +360,8 @@ def summary(block, today: datetime.date | None = None) -> dict:
     - "projected_spent": at the rate spent so far, what will be spent by the
       end (None before the block starts); "projected_unspent": the budget
       less that;
-    - "awards": each award's allocation and use.
+    - "awards": each award's allocation and use (a removed award's
+      allocation is what it used).
     """
     today = today or timezone.now().astimezone(datetime.UTC).date()
     amount = float(block.amount)
@@ -223,8 +378,12 @@ def summary(block, today: datetime.date | None = None) -> dict:
 
     awards = []
     for resource in members(block):
-        allocation = allocation_of(resource.options, resource.offering) or 0.0
         used = award_usage(resource)
+        allocation = (
+            used
+            if resource.state == TERMINATED
+            else allocation_of(resource.options, resource.offering) or 0.0
+        )
         awards.append(
             {
                 "resource_uuid": resource.uuid.hex,
@@ -233,6 +392,7 @@ def summary(block, today: datetime.date | None = None) -> dict:
                 "project_name": resource.project.name,
                 "start_date": resource.project.start_date,
                 "end_date": resource.project.end_date,
+                "joined": resource.joined,
                 "state": resource.get_state_display(),
                 "allocation": allocation,
                 "spent": used,
@@ -257,7 +417,7 @@ def summary(block, today: datetime.date | None = None) -> dict:
             max(0.0, amount - projected) if projected is not None else None
         ),
         "award_count": len(awards),
-        "awards": sorted(awards, key=lambda a: (a["start_date"], a["project_name"])),
+        "awards": sorted(awards, key=lambda a: (a["joined"], a["project_name"])),
     }
 
 
@@ -270,7 +430,7 @@ def validate_block_change(block, changes: dict) -> None:
         return
     unit = models.site_unit(block.offering)
     if "amount" in changes:
-        allocated_ = sum(allocation_of(a.options, a.offering) or 0.0 for a in awards)
+        allocated_ = sum(counted(a) for a in awards)
         if float(changes["amount"]) < allocated_:
             raise ValidationError(
                 {
@@ -287,10 +447,12 @@ def validate_block_change(block, changes: dict) -> None:
     outside = [
         a
         for a in awards
-        if a.project.start_date < start
-        or a.project.start_date >= end
-        or a.project.end_date is None
-        or a.project.end_date > end
+        if a.joined < start
+        or a.joined >= end
+        or (
+            a.state != TERMINATED
+            and (a.project.end_date is None or a.project.end_date > end)
+        )
     ]
     if outside:
         raise ValidationError(

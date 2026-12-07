@@ -2481,3 +2481,40 @@ class AllocationBlockViewSet(core_views.ActionsViewSet):
                 allocation_blocks.summary(block)
             ).data
         )
+
+    @extend_schema(
+        parameters=[
+            OpenApiParameter(
+                "project_uuid",
+                OpenApiTypes.UUID,
+                location=OpenApiParameter.QUERY,
+                required=True,
+                description="The project (award).",
+                extensions={"x-waldur-operation-id": "projects_retrieve"},
+            )
+        ],
+        responses={status.HTTP_200_OK: serializers.ProjectAllocationDatesSerializer},
+        description="Whether a project's awards are in allocation blocks, and so "
+        "what dates the project may take. Open to anyone who can see the project.",
+    )
+    @action(
+        detail=False,
+        methods=["get"],
+        filter_backends=[],
+        pagination_class=None,
+    )
+    def project_dates(self, request):
+        project_uuid = request.query_params.get("project_uuid")
+        if not project_uuid:
+            raise ValidationError({"project_uuid": "This parameter is required."})
+        try:
+            project = filter_queryset_for_user(
+                structure_models.Project.objects.all(), request.user
+            ).get(uuid=project_uuid)
+        except (structure_models.Project.DoesNotExist, DjangoValidationError):
+            raise Http404
+        return Response(
+            serializers.ProjectAllocationDatesSerializer(
+                allocation_blocks.project_dates(project)
+            ).data
+        )

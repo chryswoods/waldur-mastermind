@@ -28,6 +28,11 @@ class OpenPortalConfig(AppConfig):
             sender=marketplace_models.Resource,
             dispatch_uid="waldur_openportal.allocation_blocks.check_resource_allocation",
         )
+        signals.pre_save.connect(
+            allocation_blocks.check_project,
+            sender=structure_models.Project,
+            dispatch_uid="waldur_openportal.allocation_blocks.check_project",
+        )
 
         signals.post_save.connect(
             handlers.update_user,
