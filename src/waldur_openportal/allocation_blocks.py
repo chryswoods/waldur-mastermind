@@ -280,6 +280,8 @@ def validate_block_change(block, changes: dict) -> None:
                     )
                 }
             )
+    if "start_date" not in changes and "end_date" not in changes:
+        return
     start = changes.get("start_date", block.start_date)
     end = changes.get("end_date", block.end_date)
     outside = [

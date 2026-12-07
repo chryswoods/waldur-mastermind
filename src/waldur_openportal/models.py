@@ -4296,6 +4296,101 @@ class AllocationBlock(core_models.UuidMixin, models.Model):
                     )
                     % {"other": overlapping.first()}
                 )
+            self._check_awards_fit()
+
+    def _check_awards_fit(self):
+        """Refuse a new block, or new dates, that would leave one of the
+        organisation's live awards on the site behind: in none of its blocks,
+        or (for a new block) running past this one's end. An award is live
+        unless it is terminated or its project has ended; awards without this
+        site are not affected. Only what this change would cause is refused,
+        so awards left behind before it are left to the report."""
+        before = list(
+            AllocationBlock.objects.filter(
+                customer_id=self.customer_id, offering_id=self.offering_id
+            ).values_list("pk", "start_date", "end_date")
+        )
+        if self.pk is not None and (self.pk, self.start_date, self.end_date) in before:
+            return  # the dates are unchanged
+        after = [(s, e) for pk, s, e in before if pk != self.pk]
+        after.append((self.start_date, self.end_date))
+
+        def in_a_block(day, windows):
+            return day is not None and any(s <= day < e for s, e in windows)
+
+        today = timezone.now().date()
+        live = (
+            marketplace_models.Resource.objects.filter(
+                offering_id=self.offering_id, project__customer_id=self.customer_id
+            )
+            .exclude(state=marketplace_models.Resource.States.TERMINATED)
+            .filter(
+                models.Q(project__end_date__isnull=True)
+                | models.Q(project__end_date__gt=today)
+            )
+            .select_related("project")
+            .order_by("project__start_date", "id")
+        )
+        windows_before = [(s, e) for _pk, s, e in before]
+        left_behind, ends_late = [], []
+        for award in live:
+            start = award.project.start_date
+            if not in_a_block(start, after):
+                if not windows_before or in_a_block(start, windows_before):
+                    left_behind.append(award)
+            elif (
+                self.pk is None
+                and self.start_date <= start < self.end_date
+                and (
+                    award.project.end_date is None
+                    or award.project.end_date > self.end_date
+                )
+            ):
+                ends_late.append(award)
+
+        def describe(awards, date_of):
+            shown = "; ".join(
+                f"award {a.uuid.hex} (project {a.project.slug}, {date_of(a)})"
+                for a in awards[:5]
+            )
+            more = len(awards) - 5
+            return shown + (f"; and {more} more" if more > 0 else "")
+
+        if left_behind:
+            raise ValidationError(
+                {
+                    "start_date": _(
+                        "%(count)s live award(s) of this organisation on this site "
+                        "would lie in none of its allocation blocks, and could no "
+                        "longer be raised. Start the block earlier, or set the "
+                        "projects' start dates: %(awards)s."
+                    )
+                    % {
+                        "count": len(left_behind),
+                        "awards": describe(
+                            left_behind,
+                            lambda a: f"starts {a.project.start_date or 'no start date'}",
+                        ),
+                    }
+                }
+            )
+        if ends_late:
+            raise ValidationError(
+                {
+                    "end_date": _(
+                        "%(count)s live award(s) in this block would run past its "
+                        "end. End the block later, or the projects earlier: "
+                        "%(awards)s."
+                    )
+                    % {
+                        "count": len(ends_late),
+                        "awards": describe(
+                            ends_late,
+                            lambda a: f"ends {a.project.end_date or 'never'}",
+                        ),
+                    }
+                }
+            )
 
     def __str__(self):
         return f"{self.name} ({self.start_date} to {self.end_date})"

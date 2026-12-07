@@ -14,6 +14,7 @@ from unittest import mock
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.test import TestCase
+from freezegun import freeze_time
 from rest_framework import status
 from rest_framework.exceptions import ValidationError
 from rest_framework.test import APIClient
@@ -374,3 +375,130 @@ class AdminFormTest(AllocationBlockTestBase):
         self.assertFalse(form.is_valid())
         self.assertIn("200,000", str(form.errors))
         self.assertTrue(self.form(amount=Decimal("200000")).is_valid())
+
+
+@freeze_time("2026-12-07")
+class NoAwardLeftBehindTest(AllocationBlockTestBase):
+    """A new block, or new dates for one, may not leave a live award of the
+    organisation on the site in none of its blocks, nor (for a new block)
+    running past its end. Awards that have ended, are terminated or are not
+    on the site do not count."""
+
+    def setUp(self):
+        super().setUp()
+        self.other = structure_factories.CustomerFactory()
+
+    def new_block(self, start, end, customer=None, offering=None):
+        return models.AllocationBlock(
+            customer=customer or self.other,
+            offering=offering or self.site,
+            name="block",
+            amount=Decimal("1000000"),
+            start_date=start,
+            end_date=end,
+        )
+
+    def old_award(self, start, end, **kwargs):
+        return self.award(
+            100, project=self.project(start, end, customer=self.other), **kwargs
+        )
+
+    def test_a_first_block_must_cover_live_awards_that_started_before_it(self):
+        award = self.old_award(datetime.date(2026, 4, 1), END)
+        with self.assertRaises(DjangoValidationError) as e:
+            self.new_block(START, END).full_clean()
+        self.assertIn("start_date", e.exception.message_dict)
+        self.assertIn(award.uuid.hex, str(e.exception))
+        self.new_block(datetime.date(2026, 4, 1), END).full_clean()
+
+    def test_awards_that_have_ended_are_ignored(self):
+        self.old_award(datetime.date(2025, 4, 1), datetime.date(2026, 4, 1))
+        self.new_block(START, END).full_clean()
+
+    def test_terminated_awards_are_ignored(self):
+        self.old_award(
+            datetime.date(2026, 4, 1),
+            END,
+            state=marketplace_models.Resource.States.TERMINATED,
+        )
+        self.new_block(START, END).full_clean()
+
+    def test_awards_without_the_site_are_ignored(self):
+        self.old_award(datetime.date(2026, 4, 1), END, offering=self.offering())
+        self.new_block(START, END).full_clean()
+
+    def test_an_award_without_a_start_date_is_left_behind(self):
+        self.old_award(None, END)
+        with self.assertRaises(DjangoValidationError) as e:
+            self.new_block(START, END).full_clean()
+        self.assertIn("no start date", str(e.exception))
+
+    def test_the_next_block_may_follow_one_with_awards(self):
+        self.award(100)  # self.hec's award in this year's block
+        self.new_block(END, datetime.date(2028, 10, 1), customer=self.hec).full_clean()
+
+    def test_moving_a_blocks_start_may_not_leave_its_awards_behind(self):
+        self.award(100, project=self.project(datetime.date(2026, 11, 1), END))
+        self.block.start_date = datetime.date(2026, 12, 1)
+        with self.assertRaises(DjangoValidationError) as e:
+            self.block.full_clean()
+        self.assertIn("start_date", e.exception.message_dict)
+
+    def test_awards_left_behind_before_do_not_stop_other_blocks(self):
+        self.old_award(datetime.date(2025, 1, 1), END)  # before any block
+        first = self.new_block(datetime.date(2025, 6, 1), datetime.date(2026, 6, 1))
+        first.save()  # as if brought in before this rule
+        self.new_block(
+            datetime.date(2026, 6, 1), datetime.date(2027, 6, 1)
+        ).full_clean()
+
+    def test_a_new_block_may_not_hold_a_live_award_that_runs_past_it(self):
+        award = self.old_award(datetime.date(2026, 11, 1), datetime.date(2028, 1, 1))
+        with self.assertRaises(DjangoValidationError) as e:
+            self.new_block(START, END).full_clean()
+        self.assertIn("end_date", e.exception.message_dict)
+        self.assertIn(award.uuid.hex, str(e.exception))
+        self.new_block(START, datetime.date(2028, 1, 1)).full_clean()
+
+    def test_unchanged_dates_are_not_rechecked(self):
+        self.old_award(datetime.date(2025, 1, 1), END)
+        first = self.new_block(START, END)
+        first.save()
+        first.name = "renamed"
+        first.full_clean()
+
+    def test_the_api_refuses_it(self):
+        self.old_award(datetime.date(2026, 4, 1), END)
+        client = APIClient()
+        client.force_authenticate(structure_factories.UserFactory(is_staff=True))
+        response = client.post(
+            "/api/openportal-allocation-blocks/",
+            {
+                "name": "Isambard 3, 2026-27",
+                "customer": self.other.uuid.hex,
+                "offering": self.site.uuid.hex,
+                "amount": "250000",
+                "start_date": START.isoformat(),
+                "end_date": END.isoformat(),
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("start_date", response.data)
+
+    def test_a_block_with_an_award_running_late_can_still_be_renamed(self):
+        resource = self.award(100)
+        resource.project.end_date = datetime.date(2028, 1, 1)
+        resource.project.save()
+        form = admin.AllocationBlockForm(
+            data={
+                "name": "renamed",
+                "customer": self.hec.pk,
+                "offering": self.site.pk,
+                "amount": self.block.amount,
+                "start_date": self.block.start_date,
+                "end_date": self.block.end_date,
+            },
+            instance=self.block,
+        )
+        self.assertTrue(form.is_valid(), form.errors)

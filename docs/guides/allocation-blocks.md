@@ -19,6 +19,18 @@ September 2027. Code: `src/waldur_openportal/allocation_blocks.py`, model
   another, but not overlap.
 - **Set by staff.** Staff create and change blocks; the organisation's
   members see their own.
+- **History and the future.** An organisation keeps its past blocks on a
+  site, and blocks can be made ahead of time. A block may start in the past,
+  to bring awards already running into it.
+- **No award left behind.** A new block, or new dates for one, is refused if
+  it would leave one of the organisation's live awards on the site in none
+  of its blocks (one that started before every block, in a gap between them,
+  or without a start date), or, for a new block, running past the block's
+  end. Live means not terminated and the project not ended; awards without
+  the site do not count. The refusal lists the awards. Only what the change
+  would cause is refused: awards already in no block before it are left to
+  the report below, and a block's other details can be changed while they
+  are.
 
 ## Its awards
 
@@ -69,8 +81,9 @@ List an organisation's blocks with `?customer_uuid=`; one card per block
 ## Bringing existing awards in
 
 Awards are members by their dates, so bringing existing awards in means
-creating the blocks and making sure each award's project dates lie within
-one. `scripts/report_allocation_blocks.py` lists, for each organisation with
+creating the blocks, starting the first early enough to hold the
+organisation's oldest live award on the site (the rule above refuses one
+that would not), and making sure each award's project dates lie within one. `scripts/report_allocation_blocks.py` lists, for each organisation with
 blocks, the awards on those sites that lie in no block, and any block over
 budget. An award moved to a new block is re-made as a new award there, so
 that each block's record stays clean.
