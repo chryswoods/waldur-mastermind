@@ -1,14 +1,16 @@
+from django import forms
 from django.contrib import admin
 from django.core.exceptions import ValidationError
 from django.utils.translation import gettext_lazy as _
 from django.utils.translation import ngettext
+from rest_framework.exceptions import ValidationError as DRFValidationError
 
 from waldur_core.core import utils as core_utils
 from waldur_core.core.admin import ExecutorAdminAction
 from waldur_core.core.models import StateMixin
 from waldur_core.structure import admin as structure_admin
 
-from . import executors, models, tasks
+from . import allocation_blocks, executors, models, tasks
 from .models import Allocation, AllocationUserUsage, Association
 
 
@@ -223,3 +225,47 @@ admin.site.register(
     models.RemoteProjectAllocationEntry,
     RemoteProjectAllocationEntryAdmin,
 )
+
+
+class AllocationBlockForm(forms.ModelForm):
+    class Meta:
+        model = models.AllocationBlock
+        fields = "__all__"
+
+    def clean(self):
+        cleaned = super().clean()
+        if self.instance.pk:
+            changes = {
+                field: cleaned[field]
+                for field in ("amount", "start_date", "end_date")
+                if field in cleaned and cleaned[field] != getattr(self.instance, field)
+            }
+            try:
+                allocation_blocks.validate_block_change(self.instance, changes)
+            except DRFValidationError as e:
+                raise ValidationError(
+                    [
+                        str(message)
+                        for value in e.detail.values()
+                        for message in (value if isinstance(value, list) else [value])
+                    ]
+                )
+        return cleaned
+
+
+class AllocationBlockAdmin(admin.ModelAdmin):
+    form = AllocationBlockForm
+    list_display = (
+        "name",
+        "customer",
+        "offering",
+        "amount",
+        "start_date",
+        "end_date",
+    )
+    list_filter = ("offering",)
+    search_fields = ("name", "customer__name", "offering__name")
+    readonly_fields = ("uuid", "created_by", "created", "modified")
+
+
+admin.site.register(models.AllocationBlock, AllocationBlockAdmin)

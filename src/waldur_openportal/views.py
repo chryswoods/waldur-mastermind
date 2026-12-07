@@ -39,6 +39,7 @@ from waldur_mastermind.proposal import models as proposal_models
 from waldur_mastermind.proposal.permissions import CALL_PERMISSION_SOURCES
 
 from . import (
+    allocation_blocks,
     config,
     executors,
     filters,
@@ -2440,3 +2441,43 @@ class CallSpendProfileDefaultViewSet(viewsets.GenericViewSet):
             request.user.username,
         )
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class AllocationBlockViewSet(core_views.ActionsViewSet):
+    """Allocation blocks: an organisation's budget for its awards on one
+    OpenPortal-Remote site, between two dates. Staff set them; the
+    organisation's members see their own."""
+
+    lookup_field = "uuid"
+    queryset = models.AllocationBlock.objects.all().select_related(
+        "customer", "offering", "created_by"
+    )
+    serializer_class = serializers.AllocationBlockSerializer
+    filter_backends = (structure_filters.GenericRoleFilter, DjangoFilterBackend)
+    filterset_class = filters.AllocationBlockFilter
+
+    create_permissions = update_permissions = partial_update_permissions = [
+        structure_permissions.is_staff
+    ]
+    destroy_permissions = [structure_permissions.is_staff]
+
+    def perform_destroy(self, instance):
+        if allocation_blocks.members(instance).exists():
+            raise ValidationError(
+                "This block has awards; it cannot be removed while they lie within it."
+            )
+        instance.delete()
+
+    @extend_schema(
+        responses={status.HTTP_200_OK: serializers.AllocationBlockSummarySerializer},
+        description="How the organisation has allocated and used the block, in the "
+        "site's unit, with each award's allocation and use.",
+    )
+    @action(detail=True, methods=["get"])
+    def summary(self, request, uuid=None):
+        block = self.get_object()
+        return Response(
+            serializers.AllocationBlockSummarySerializer(
+                allocation_blocks.summary(block)
+            ).data
+        )

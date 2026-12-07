@@ -5,6 +5,7 @@ import re
 import openportal
 from django.conf import settings
 from django.core import validators
+from django.core.exceptions import ValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models, transaction
 from django.db.models import F
@@ -19,6 +20,7 @@ from waldur_core.permissions.models import Role, UserRole
 from waldur_core.structure import models as structure_models
 from waldur_core.structure.managers import get_project_users
 from waldur_mastermind.marketplace import models as marketplace_models
+from waldur_mastermind.marketplace_openportal_remote import PLUGIN_NAME as REMOTE_PLUGIN
 from waldur_openportal import utils
 
 from . import config
@@ -4202,3 +4204,98 @@ class CallSpendProfileDefault(models.Model):
 
     def __str__(self):
         return f"Default spend profile for call {self.call_id}"
+
+
+def site_unit(offering) -> str:
+    """The allocation unit of an OpenPortal-Remote site (offering), from its
+    settings, as awards on it are made in."""
+    settings_ = getattr(offering, "scope", None)
+    options = getattr(settings_, "options", None) or {}
+    unit = str(options.get("allocation_unit", "NHR")).strip()
+    return unit or "NHR"
+
+
+class AllocationBlock(core_models.UuidMixin, models.Model):
+    """A budget an organisation (a HEC) allocates to its awards on one
+    OpenPortal-Remote site, between two dates.
+
+    Its awards are the organisation's awards on the site whose project starts
+    within the block (allocation_blocks.members): every award lies within one
+    block, as blocks on a site do not overlap. The amount is in the site's
+    allocation unit; blocks on different sites are never combined, even where
+    the units look alike. Set by staff.
+    """
+
+    class Permissions:
+        customer_path = "customer"
+
+    name = models.CharField(max_length=150)
+    customer = models.ForeignKey(
+        structure_models.Customer,
+        on_delete=models.CASCADE,
+        related_name="openportal_allocation_blocks",
+        help_text=_("The organisation that allocates this budget to its awards."),
+    )
+    offering = models.ForeignKey(
+        marketplace_models.Offering,
+        on_delete=models.PROTECT,
+        related_name="+",
+        help_text=_("The OpenPortal-Remote site the budget is for."),
+    )
+    amount = models.DecimalField(
+        max_digits=20,
+        decimal_places=4,
+        validators=[MinValueValidator(0)],
+        help_text=_("The budget, in the site's allocation unit."),
+    )
+    start_date = models.DateField()
+    end_date = models.DateField(
+        help_text=_(
+            "Exclusive, as project end dates: awards must end by then, and the "
+            "budget's last day is the day before."
+        )
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="+",
+    )
+    created = models.DateTimeField(auto_now_add=True)
+    modified = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["customer", "offering", "start_date", "id"]
+
+    @property
+    def units(self) -> str:
+        return site_unit(self.offering)
+
+    def clean(self):
+        if self.start_date and self.end_date and self.end_date <= self.start_date:
+            raise ValidationError(
+                {"end_date": _("The block must end after it starts.")}
+            )
+        if self.offering_id and self.offering.type != REMOTE_PLUGIN:
+            raise ValidationError(
+                {"offering": _("Allocation blocks are for OpenPortal-Remote sites.")}
+            )
+        if self.customer_id and self.offering_id and self.start_date and self.end_date:
+            overlapping = AllocationBlock.objects.filter(
+                customer_id=self.customer_id,
+                offering_id=self.offering_id,
+                start_date__lt=self.end_date,
+                end_date__gt=self.start_date,
+            ).exclude(pk=self.pk)
+            if overlapping.exists():
+                raise ValidationError(
+                    _(
+                        "This overlaps another allocation block of this "
+                        "organisation on this site: %(other)s."
+                    )
+                    % {"other": overlapping.first()}
+                )
+
+    def __str__(self):
+        return f"{self.name} ({self.start_date} to {self.end_date})"

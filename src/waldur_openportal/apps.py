@@ -16,10 +16,18 @@ class OpenPortalConfig(AppConfig):
         from waldur_core.structure.registry import SupportedServices
         from waldur_mastermind.marketplace import models as marketplace_models
 
-        from . import handlers, models, utils
+        from . import allocation_blocks, handlers, models, utils
         from .backend import OpenPortalBackend
 
         SupportedServices.register_backend(OpenPortalBackend)
+
+        # An award's allocation is checked against its organisation's
+        # allocation blocks whenever it is set or changed, on every path.
+        signals.pre_save.connect(
+            allocation_blocks.check_resource_allocation,
+            sender=marketplace_models.Resource,
+            dispatch_uid="waldur_openportal.allocation_blocks.check_resource_allocation",
+        )
 
         signals.post_save.connect(
             handlers.update_user,

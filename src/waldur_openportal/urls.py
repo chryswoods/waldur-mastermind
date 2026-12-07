@@ -23,6 +23,11 @@ def register_in(router):
         basename="openportal-allocation",
     )
     router.register(
+        r"openportal-allocation-blocks",
+        views.AllocationBlockViewSet,
+        basename="openportal-allocation-block",
+    )
+    router.register(
         r"openportal-call-spend-profiles",
         views.CallSpendProfileDefaultViewSet,
         basename="openportal-call-spend-profile",

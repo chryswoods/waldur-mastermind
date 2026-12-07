@@ -348,3 +348,16 @@ class ManagedProjectAuditEntryFilter(django_filters.FilterSet):
     class Meta:
         model = models.ManagedProjectAuditEntry
         fields = []
+
+
+class AllocationBlockFilter(django_filters.FilterSet):
+    customer_uuid = core_filters.RelatedUUIDFilter(
+        view_name="customer-detail", field_name="customer__uuid"
+    )
+    offering_uuid = core_filters.RelatedUUIDFilter(
+        view_name="marketplace-provider-offering-detail", field_name="offering__uuid"
+    )
+
+    class Meta:
+        model = models.AllocationBlock
+        fields = []

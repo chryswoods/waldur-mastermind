@@ -1,6 +1,7 @@
 import json
 import logging
 
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.validators import MinValueValidator
 from django.utils.translation import gettext_lazy as _
 from drf_spectacular.types import OpenApiTypes
@@ -16,8 +17,9 @@ from waldur_core.structure.managers import filter_queryset_for_user
 from waldur_core.structure.permissions import _has_admin_access
 from waldur_mastermind.marketplace import models as marketplace_models
 from waldur_mastermind.marketplace import serializers as marketplace_serializers
+from waldur_mastermind.marketplace_openportal_remote import PLUGIN_NAME as REMOTE_PLUGIN
 
-from . import models, spend_profiles
+from . import allocation_blocks, models, spend_profiles
 
 logger = logging.getLogger(__name__)
 
@@ -1598,3 +1600,133 @@ class CallSpendProfileDefaultSerializer(rf_serializers.Serializer):
             },
         )
         return call
+
+
+class AllocationBlockSerializer(rf_serializers.ModelSerializer):
+    """An organisation's budget for its awards on one OpenPortal-Remote site,
+    between two dates (the end date exclusive). Set by staff."""
+
+    customer = rf_serializers.SlugRelatedField(
+        slug_field="uuid", queryset=structure_models.Customer.objects.all()
+    )
+    customer_name = rf_serializers.CharField(source="customer.name", read_only=True)
+    offering = rf_serializers.SlugRelatedField(
+        slug_field="uuid",
+        queryset=marketplace_models.Offering.objects.filter(type=REMOTE_PLUGIN),
+    )
+    offering_name = rf_serializers.CharField(source="offering.name", read_only=True)
+    units = rf_serializers.CharField(read_only=True)
+    created_by = rf_serializers.SlugRelatedField(
+        slug_field="uuid", read_only=True, allow_null=True
+    )
+
+    class Meta:
+        model = models.AllocationBlock
+        fields = (
+            "uuid",
+            "name",
+            "customer",
+            "customer_name",
+            "offering",
+            "offering_name",
+            "amount",
+            "units",
+            "start_date",
+            "end_date",
+            "created_by",
+            "created",
+            "modified",
+        )
+        read_only_fields = ("uuid", "created", "modified")
+
+    def validate(self, attrs):
+        instance = self.instance
+        if instance is not None:
+            moved = any(
+                field in attrs and attrs[field] != getattr(instance, field)
+                for field in ("customer", "offering")
+            )
+            if moved and allocation_blocks.members(instance).exists():
+                raise rf_exceptions.ValidationError(
+                    "A block with awards cannot move to another organisation or site."
+                )
+        candidate = models.AllocationBlock(
+            **{
+                **(
+                    {
+                        field: getattr(instance, field)
+                        for field in (
+                            "name",
+                            "customer",
+                            "offering",
+                            "amount",
+                            "start_date",
+                            "end_date",
+                        )
+                    }
+                    if instance is not None
+                    else {}
+                ),
+                **attrs,
+            }
+        )
+        if instance is not None:
+            candidate.pk = instance.pk
+        try:
+            candidate.clean()
+        except DjangoValidationError as e:
+            raise rf_exceptions.ValidationError(
+                e.message_dict if hasattr(e, "error_dict") else e.messages
+            )
+        if instance is not None:
+            allocation_blocks.validate_block_change(instance, attrs)
+        return attrs
+
+    def create(self, validated_data):
+        validated_data["created_by"] = self.context["request"].user
+        return super().create(validated_data)
+
+
+class AllocationBlockAwardSerializer(rf_serializers.Serializer):
+    """One award in an allocation block, and how much of it has been used."""
+
+    resource_uuid = rf_serializers.CharField()
+    resource_name = rf_serializers.CharField()
+    project_uuid = rf_serializers.CharField()
+    project_name = rf_serializers.CharField()
+    start_date = rf_serializers.DateField(allow_null=True)
+    end_date = rf_serializers.DateField(allow_null=True)
+    state = rf_serializers.CharField()
+    allocation = rf_serializers.FloatField()
+    spent = rf_serializers.FloatField()
+
+
+class AllocationBlockSummarySerializer(rf_serializers.Serializer):
+    """How an organisation has used an allocation block, in the site's unit."""
+
+    status = rf_serializers.ChoiceField(choices=["upcoming", "active", "ended"])
+    units = rf_serializers.CharField()
+    amount = rf_serializers.FloatField()
+    allocated = rf_serializers.FloatField()
+    unallocated = rf_serializers.FloatField(
+        help_text="What is left to allocate to awards."
+    )
+    spent = rf_serializers.FloatField(help_text="What the awards have used.")
+    unspent = rf_serializers.FloatField(
+        help_text="Allocated to awards but not yet used."
+    )
+    days_total = rf_serializers.IntegerField()
+    days_left = rf_serializers.IntegerField()
+    expected_spent = rf_serializers.FloatField(
+        help_text="The budget spread evenly over the block, to today."
+    )
+    projected_spent = rf_serializers.FloatField(
+        allow_null=True,
+        help_text="At the rate spent so far, what will be spent by the end.",
+    )
+    projected_unspent = rf_serializers.FloatField(
+        allow_null=True,
+        help_text="The budget less what is projected to be spent by the end.",
+    )
+    award_count = rf_serializers.IntegerField()
+    awards = AllocationBlockAwardSerializer(many=True)
