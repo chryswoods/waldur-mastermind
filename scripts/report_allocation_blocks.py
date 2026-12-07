@@ -10,7 +10,10 @@ For each organisation with allocation blocks on a site:
 - [IN NO BLOCK] a live award on that site that joined it outside all of the
   organisation's blocks (an award joins its site on the later of its
   project's start and the first time the project held the site): its
-  project's start date needs moving into one, or the award re-making in one.
+  project's start date needs moving into one, or the award re-making in one;
+- [NO BLOCK ON SITE] a live award of an organisation with blocks, on a site
+  where it has none: under block control it has nothing to allocate there,
+  so the award can be lowered but not raised (unless by staff).
 
     kubectl exec -i deploy/waldur-mastermind-worker -- \\
         sh -c 'waldur shell' < report_allocation_blocks.py
@@ -22,6 +25,7 @@ people's details.
 from collections import defaultdict
 
 from waldur_mastermind.marketplace import models as marketplace_models
+from waldur_mastermind.marketplace_openportal_remote import PLUGIN_NAME
 from waldur_openportal import allocation_blocks, models
 
 
@@ -86,5 +90,28 @@ for (customer, offering), blocks in groups.items():
         totals["in no block"] += 1
     print()
 
-for label in ("blocks", "over budget", "ends late", "in no block"):
+# Under block control an organisation allocates only where its blocks are:
+# its awards on sites where it has none can no longer be raised.
+controlled = {customer for customer, _offering in groups}
+for customer in sorted(controlled, key=lambda c: c.name):
+    with_blocks = {o.pk for c, o in groups if c == customer}
+    elsewhere = (
+        marketplace_models.Resource.objects.filter(
+            project__customer=customer, offering__type=PLUGIN_NAME
+        )
+        .exclude(offering__in=with_blocks)
+        .exclude(state=marketplace_models.Resource.States.TERMINATED)
+        .select_related("project", "offering")
+        .order_by("offering__name", "id")
+    )
+    for award in elsewhere:
+        allocation = allocation_blocks.allocation_of(award.options, award.offering)
+        print(
+            f"[NO BLOCK ON SITE] {customer.name}: award {award.uuid.hex} project "
+            f"{award.project.slug} on {award.offering.name}, "
+            f"{number(allocation or 0)} {models.site_unit(award.offering)}"
+        )
+        totals["no block on site"] += 1
+
+for label in ("blocks", "over budget", "ends late", "in no block", "no block on site"):
     print(f"  {totals[label]:>5}  {label}")

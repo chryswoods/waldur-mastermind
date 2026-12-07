@@ -17,30 +17,51 @@ on the resource, so every path is covered: API orders, awards made from a
 call, option updates and admin edits). Where the organisation has blocks on
 the site:
 
-- a new award must join within a block and end by the block's end;
+- an award may not be given or raised an allocation outside the blocks
+  (unless by staff);
+- a new award within a block must end by the block's end;
 - an award may not take its block over budget;
 - an award may not be reduced below what it has used.
+
+An organisation with any allocation block is under block control: it may
+allocate only on the sites, and for the dates, its blocks cover. Anywhere
+else it is as if it had been allocated nothing, so setting or raising an
+allocation above zero there is refused, unless staff decide it. Lowering an
+allocation, or setting it to zero, is always allowed. Who decides is the
+user of the request (carried into background tasks with the event context);
+for an update order, its author, when it is completed; for an award a call
+makes outside a request, whoever completed the call's decision. Nobody, or
+the system robot, counts as not staff.
 
 check_project_dates() is run whenever a project's dates change: while the
 project holds a site, its end may not move past its block's end, and no
 award (removed ones included) may move to another block or out of one.
 
 Any other save is let through, so an award brought in over budget can still
-be synced and reduced. Organisations without blocks on a site are not
-limited there.
+be synced and reduced. Organisations without any block are not limited.
 """
 
 import datetime
+import threading
 
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
+from waldur_core.core import models as core_models
+from waldur_core.logging.middleware import get_event_context
 from waldur_mastermind.marketplace import models as marketplace_models
+from waldur_mastermind.marketplace.enums import OrderStates, OrderTypes
 from waldur_mastermind.marketplace_openportal_remote import PLUGIN_NAME
+from waldur_mastermind.proposal import models as proposal_models
 
 from . import models, utils
 
 TERMINATED = marketplace_models.Resource.States.TERMINATED
+ROBOT = "system_robot"
+
+# Update orders being completed in this thread: resource pk -> the order's
+# author, who decided the change (see check_order).
+_completing = threading.local()
 
 
 def _number(value: float) -> str:
@@ -124,11 +145,80 @@ def _previous_allocation(resource) -> float | None:
     return allocation_of(previous, resource.offering)
 
 
+def acting_user():
+    """Who is acting: the request's user, carried into background tasks with
+    the event context; None outside a request."""
+    uuid = (get_event_context() or {}).get("user_uuid")
+    if not uuid:
+        return None
+    return core_models.User.objects.filter(uuid=uuid).first()
+
+
+def _decider(resource):
+    """Who decides an award's allocation change: the acting user; else, for
+    a new award in a project made from a call (placed outside a request),
+    whoever completed the call's decision. None for the system."""
+    user = acting_user()
+    if user is None and resource.pk is None and resource.project_id:
+        proposal = (
+            proposal_models.Proposal.objects.filter(project_id=resource.project_id)
+            .select_related("approved_by")
+            .first()
+        )
+        user = proposal.approved_by if proposal is not None else None
+    return user
+
+
+def is_staff(user) -> bool:
+    """Staff decide over block control; the system robot, acting for a call
+    or a schedule, does not."""
+    return bool(user is not None and user.is_staff and user.username != ROBOT)
+
+
+def is_controlled(customer) -> bool:
+    """Whether the organisation is under block control: it has any allocation
+    block, on any site."""
+    return models.AllocationBlock.objects.filter(customer=customer).exists()
+
+
+def _raises(new, old) -> bool:
+    """Whether a change sets or raises an allocation above zero."""
+    return new is not None and new > 0 and (old is None or new > old)
+
+
+def _nothing_to_allocate(customer, offering, joined) -> ValidationError:
+    return ValidationError(
+        {
+            "allocation": (
+                f"There is no allocation block for {customer.name} on "
+                f"{offering.name} covering {joined}: nothing is available to "
+                "allocate there."
+            )
+        }
+    )
+
+
+def check_gate(resource, new, old, decided_by) -> None:
+    """Refuse setting or raising an award's allocation above zero where its
+    organisation is under block control and no block of it on the site
+    covers the date the award joins the site, unless staff decide it."""
+    if not _raises(new, old) or is_staff(decided_by):
+        return
+    customer = resource.project.customer
+    if not is_controlled(customer):
+        return
+    joined = models.joined_date(resource)
+    if block_for(customer, resource.offering, joined) is None:
+        raise _nothing_to_allocate(customer, resource.offering, joined)
+
+
 def check(resource) -> None:
     """Refuse an award's allocation that breaks its organisation's allocation
-    blocks on the site (see the module docstring). Raises ValidationError."""
+    blocks (see the module docstring). Raises ValidationError."""
     if not is_site(resource.offering) or resource.state == TERMINATED:
         return
+    completing = getattr(_completing, "authors", {})
+    decided_by = completing.pop(resource.pk, None) if resource.pk else None
     new = allocation_of(resource.options, resource.offering)
     is_new = resource.pk is None
     old = _previous_allocation(resource)
@@ -137,25 +227,24 @@ def check(resource) -> None:
 
     project = resource.project
     customer = project.customer
-    if not models.AllocationBlock.objects.filter(
-        customer=customer, offering=resource.offering
-    ).exists():
+    if not is_controlled(customer):
         return
 
     unit = models.site_unit(resource.offering)
     joined = models.joined_date(resource)
     block = block_for(customer, resource.offering, joined)
 
-    if is_new and (
-        block is None or project.end_date is None or project.end_date > block.end_date
-    ):
+    if block is None:
+        if _raises(new, old) and not is_staff(decided_by or _decider(resource)):
+            raise _nothing_to_allocate(customer, resource.offering, joined)
+        return
+    if is_new and (project.end_date is None or project.end_date > block.end_date):
         raise ValidationError(
             {
                 "allocation": (
-                    f"{customer.name} allocates {resource.offering.name} from "
-                    "allocation blocks, and an award must join the site and end "
-                    f"within one of them; this award would join it on {joined} "
-                    f"and its project ends {project.end_date or 'never'}."
+                    f"Allocation block '{block.name}' on {resource.offering.name} "
+                    f"ends {block.end_date}, and an award in it must end by then; "
+                    f"this award's project ends {project.end_date or 'never'}."
                 )
             }
         )
@@ -175,16 +264,6 @@ def check(resource) -> None:
             )
         return
 
-    if block is None:
-        raise ValidationError(
-            {
-                "allocation": (
-                    "This award is not within any of its organisation's allocation "
-                    f"blocks on {resource.offering.name}, so its allocation cannot "
-                    "be raised."
-                )
-            }
-        )
     others = allocated(block, exclude=resource.pk)
     if others + new > float(block.amount):
         left = max(0.0, float(block.amount) - others)
@@ -203,6 +282,32 @@ def check(resource) -> None:
 def check_resource_allocation(sender, instance, **kwargs):
     """pre_save on marketplace Resource."""
     check(instance)
+
+
+def check_order(order) -> None:
+    """An update order that changes an award's allocation is decided by its
+    author: refuse it when it is placed if block control forbids it, and when
+    it is completed (by a background task, or by the site), let its author,
+    not whoever completes it, stand as the one who decided."""
+    if order.type != OrderTypes.UPDATE or not is_site(order.offering):
+        return
+    new_options = (order.attributes or {}).get("new_options") or {}
+    if "allocation" not in new_options or order.resource is None:
+        return
+    resource = order.resource
+    if order.pk is None:
+        old = allocation_of(resource.options, resource.offering)
+        new = allocation_of({**(resource.options or {}), **new_options}, order.offering)
+        check_gate(resource, new, old, order.created_by)
+    elif order.state == OrderStates.DONE and order.tracker.has_changed("state"):
+        if not hasattr(_completing, "authors"):
+            _completing.authors = {}
+        _completing.authors[resource.pk] = order.created_by
+
+
+def check_order_allocation(sender, instance, **kwargs):
+    """pre_save on marketplace Order."""
+    check_order(instance)
 
 
 def check_project_dates(project) -> None:

@@ -357,6 +357,13 @@ class AllocationBlockFilter(django_filters.FilterSet):
     offering_uuid = core_filters.RelatedUUIDFilter(
         view_name="marketplace-provider-offering-detail", field_name="offering__uuid"
     )
+    covers = django_filters.DateFilter(
+        method="filter_covers",
+        label="Blocks whose window holds this date (start inclusive, end exclusive).",
+    )
+
+    def filter_covers(self, queryset, name, value):
+        return queryset.filter(start_date__lte=value, end_date__gt=value)
 
     class Meta:
         model = models.AllocationBlock

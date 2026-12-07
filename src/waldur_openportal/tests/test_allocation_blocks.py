@@ -19,12 +19,20 @@ from rest_framework import status
 from rest_framework.exceptions import ValidationError
 from rest_framework.test import APIClient
 
+from waldur_core.logging.middleware import reset_event_context, set_event_context
+from waldur_core.permissions.enums import PermissionEnum
 from waldur_core.permissions.fixtures import CustomerRole
 from waldur_core.structure.models import Project
 from waldur_core.structure.tests import factories as structure_factories
+from waldur_mastermind.marketplace import callbacks
 from waldur_mastermind.marketplace import models as marketplace_models
+from waldur_mastermind.marketplace.enums import OrderStates, OrderTypes
 from waldur_mastermind.marketplace.tests import factories as marketplace_factories
 from waldur_mastermind.marketplace_openportal_remote import PLUGIN_NAME
+from waldur_mastermind.proposal import utils as proposal_utils
+from waldur_mastermind.proposal.enums import ProposalStates
+from waldur_mastermind.proposal.tests import factories as proposal_factories
+from waldur_mastermind.proposal.tests import fixtures as proposal_fixtures
 from waldur_openportal import admin, allocation_blocks, models
 
 START = datetime.date(2026, 10, 1)
@@ -163,9 +171,7 @@ class NewAwardTest(AllocationBlockTestBase):
     def test_the_same_end_date_as_the_block_is_within_it(self):
         self.award(10, project=self.project(end=END))
 
-    def test_another_site_or_organisation_is_not_limited_nor_counted(self):
-        other_site = self.offering(unit="AU")
-        self.award(10**9, offering=other_site)
+    def test_another_organisation_is_not_limited_nor_counted(self):
         self.award(
             10**9,
             project=self.project(customer=structure_factories.CustomerFactory()),
@@ -705,3 +711,244 @@ class ProjectDatesApiTest(AllocationBlockTestBase):
     def test_only_for_those_who_can_see_the_project(self):
         response = self.get(self.project(), user=structure_factories.UserFactory())
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+
+class BlockControlTest(AllocationBlockTestBase):
+    """An organisation with any allocation block may allocate only where its
+    blocks cover: on any other site, or outside its blocks' windows, it has
+    nothing to allocate, unless staff decide it."""
+
+    def setUp(self):
+        super().setUp()
+        self.closed = self.offering(unit="AU")  # no block for the HEC here
+        self.staff = structure_factories.UserFactory(is_staff=True)
+
+    def acting_as(self, user):
+        set_event_context({"user_uuid": user.uuid.hex})
+        self.addCleanup(reset_event_context)
+
+    def test_refused_on_a_site_without_a_block(self):
+        with self.assertRaises(ValidationError) as e:
+            self.award(100, offering=self.closed)
+        message = str(e.exception)
+        self.assertIn(f"no allocation block for {self.hec.name}", message)
+        self.assertIn(self.closed.name, message)
+        self.assertIn(TODAY, message)
+
+    def test_allowed_within_a_block(self):
+        self.award(100)
+
+    def test_refused_before_a_block_starts(self):
+        with freeze_time("2026-09-15"):
+            with self.assertRaises(ValidationError) as e:
+                self.award(100, project=self.project(start=datetime.date(2026, 9, 1)))
+        self.assertIn("covering 2026-09-15", str(e.exception))
+
+    def test_refused_on_or_after_it_ends(self):
+        project = self.project(start=END, end=datetime.date(2028, 1, 1))
+        with self.assertRaises(ValidationError) as e:
+            self.award(100, project=project)
+        self.assertIn(f"covering {END}", str(e.exception))
+
+    def test_lowering_or_zero_is_allowed(self):
+        self.acting_as(self.staff)
+        award = self.award(100, offering=self.closed)
+        reset_event_context()
+        self.change(award, 50)
+        self.change(award, 0)
+        self.award(0, offering=self.closed)
+
+    def test_raising_is_refused(self):
+        self.acting_as(self.staff)
+        award = self.award(100, offering=self.closed)
+        reset_event_context()
+        with self.assertRaises(ValidationError):
+            self.change(award, 150)
+
+    def test_staff_are_allowed(self):
+        self.acting_as(self.staff)
+        award = self.award(100, offering=self.closed)
+        self.change(award, 150)
+
+    def test_support_and_the_system_robot_are_not(self):
+        for user in (
+            structure_factories.UserFactory(is_support=True),
+            structure_factories.UserFactory(is_staff=True, username="system_robot"),
+        ):
+            with self.subTest(user=user.username):
+                self.acting_as(user)
+                with self.assertRaises(ValidationError):
+                    self.award(100, offering=self.closed)
+
+    def test_an_organisation_without_blocks_is_not_controlled(self):
+        other = structure_factories.CustomerFactory()
+        self.award(100, offering=self.closed, project=self.project(customer=other))
+
+    def test_staff_are_still_bound_by_the_budget(self):
+        self.acting_as(self.staff)
+        with self.assertRaises(ValidationError):
+            self.award(300000)
+
+
+class BlockControlOrdersTest(AllocationBlockTestBase):
+    """An update order changing an allocation is decided by its author:
+    checked when it is placed, and not re-judged by whoever completes it."""
+
+    def setUp(self):
+        super().setUp()
+        self.closed = self.offering(unit="AU")
+        self.staff = structure_factories.UserFactory(is_staff=True)
+        set_event_context({"user_uuid": self.staff.uuid.hex})
+        self.resource = self.award(100, offering=self.closed)
+        reset_event_context()
+
+    def order(self, author, allocation):
+        return marketplace_models.Order.objects.create(
+            resource=self.resource,
+            project=self.resource.project,
+            offering=self.closed,
+            type=OrderTypes.UPDATE,
+            created_by=author,
+            state=OrderStates.EXECUTING,
+            attributes={
+                "old_options": self.resource.options,
+                "new_options": {"allocation": allocation},
+            },
+        )
+
+    def test_a_non_staff_order_is_refused_when_placed(self):
+        with self.assertRaises(ValidationError):
+            self.order(structure_factories.UserFactory(), 200)
+
+    def test_a_staff_order_completes_whoever_completes_it(self):
+        self.order(self.staff, 200)
+        callbacks.resource_update_succeeded(self.resource)  # no acting user
+        self.resource.refresh_from_db()
+        self.assertEqual(self.resource.options["allocation"], 200)
+
+    def test_lowering_by_order_is_allowed(self):
+        self.order(structure_factories.UserFactory(), 50)
+
+
+class BlockControlCallTest(TestCase):
+    """An award made from a call is judged by whoever completed the call's
+    decision; the system, acting for a call, is not staff."""
+
+    def setUp(self):
+        freezer = freeze_time(TODAY)
+        freezer.start()
+        self.addCleanup(freezer.stop)
+        self.fixture = proposal_fixtures.ProposalFixture()
+        self.proposal = self.fixture.proposal
+        self.proposal.state = ProposalStates.IN_REVIEW
+        self.proposal.project = None
+        self.proposal.save()
+        settings = structure_factories.ServiceSettingsFactory(
+            options={"allocation_unit": "COREHR"}
+        )
+        self.site = marketplace_factories.OfferingFactory(
+            type=PLUGIN_NAME,
+            scope=settings,
+            resource_options={"options": {"allocation": {"type": "integer"}}},
+        )
+        proposal_factories.RequestedResourceFactory(
+            proposal=self.proposal,
+            requested_offering=proposal_factories.RequestedOfferingFactory(
+                call=self.fixture.call, offering=self.site
+            ),
+            resource=None,
+            attributes={"allocation": 100},
+        )
+        # The organisation the call's projects belong to is under block
+        # control, with no block on this site.
+        models.AllocationBlock.objects.create(
+            customer=self.fixture.call.manager.customer,
+            offering=AllocationBlockTestBase.offering(self),
+            name="elsewhere",
+            amount=Decimal("1000"),
+            start_date=START,
+            end_date=END,
+        )
+        patcher = mock.patch.object(allocation_blocks, "award_usage", return_value=0.0)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_refused_with_no_block(self):
+        with self.assertRaises(ValidationError) as e:
+            proposal_utils.allocate_proposal(
+                self.proposal, approved_by=self.fixture.call_manager
+            )
+        self.assertIn("nothing is available to allocate", str(e.exception))
+
+    def test_refused_for_the_system(self):
+        with self.assertRaises(ValidationError) as e:
+            proposal_utils.allocate_proposal(self.proposal)
+        self.assertIn("nothing is available to allocate", str(e.exception))
+
+    def test_allowed_when_staff_decide(self):
+        proposal_utils.allocate_proposal(self.proposal, approved_by=self.fixture.staff)
+
+
+class CoversFilterTest(AllocationBlockTestBase):
+    def test_blocks_whose_window_holds_a_date(self):
+        later = models.AllocationBlock.objects.create(
+            customer=self.hec,
+            offering=self.site,
+            name="next",
+            amount=Decimal("1"),
+            start_date=END,
+            end_date=datetime.date(2028, 10, 1),
+        )
+        client = APIClient()
+        client.force_authenticate(structure_factories.UserFactory(is_staff=True))
+        url = "/api/openportal-allocation-blocks/"
+        for day, expected in (
+            (START, [self.block]),
+            (datetime.date(2027, 9, 30), [self.block]),
+            (END, [later]),
+            (datetime.date(2026, 9, 30), []),
+        ):
+            with self.subTest(day=day):
+                response = client.get(url, {"covers": day.isoformat()})
+                self.assertEqual(
+                    [b["uuid"] for b in response.data],
+                    [b.uuid.hex for b in expected],
+                )
+
+
+class BlockControlApiTest(AllocationBlockTestBase):
+    """Through the API, the request's user decides."""
+
+    def setUp(self):
+        super().setUp()
+        self.closed = self.offering(unit="AU")
+        self.closed.resource_options = {
+            "options": {"allocation": {"type": "integer", "required": False}}
+        }
+        self.closed.save()
+        self.resource = self.award(
+            0, offering=self.closed, state=marketplace_models.Resource.States.OK
+        )
+        self.url = marketplace_factories.ResourceFactory.get_url(
+            self.resource, "update_options"
+        )
+        self.client = APIClient()
+
+    def post(self, user, allocation):
+        self.client.force_authenticate(user)
+        return self.client.post(
+            self.url, {"options": {"allocation": allocation}}, format="json"
+        )
+
+    def test_staff_may_allocate(self):
+        response = self.post(structure_factories.UserFactory(is_staff=True), 100)
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+
+    def test_the_organisation_may_not(self):
+        owner = structure_factories.UserFactory()
+        self.hec.add_user(owner, CustomerRole.OWNER)
+        CustomerRole.OWNER.add_permission(PermissionEnum.LIST_RESOURCES)
+        CustomerRole.OWNER.add_permission(PermissionEnum.UPDATE_RESOURCE_OPTIONS)
+        response = self.post(owner, 100)
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("nothing is available to allocate", str(response.data))

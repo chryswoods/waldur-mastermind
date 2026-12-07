@@ -50,6 +50,33 @@ do not overlap, so that is the only one, and nothing else is stored.
 - **A project may start before its block** if it only takes the site within
   it, as long as it ends by the block's end while it holds the site.
 
+## Block control
+
+An organisation with any allocation block is **under block control**: it
+may allocate only on the sites, and for the dates, its blocks cover. On any
+other site, or outside its blocks' windows, it is as if it had been
+allocated nothing, so staff do not have to exclude every other site. Its
+allow-list of sites is the set of sites it has blocks on.
+
+- Setting or raising an award's allocation above zero is refused unless one
+  of the organisation's blocks on the site covers the date the award joins
+  the site (for an award made now, the later of its project's start and
+  today). Lowering an allocation, or setting it to zero, is always allowed.
+- **Staff are exempt** (`is_staff`), so they can allocate for an
+  organisation anywhere; they are still bound by a block's budget and an
+  award's usage. Support users are not exempt.
+- Who decides: the user of the request (carried into background tasks with
+  the event context). An update order is decided by its author, checked
+  when it is placed and not re-judged when it completes. An award a call
+  makes outside a request is decided by whoever completed the call's
+  decision. The system robot, or nobody, is not staff.
+- A site whose blocks have all ended is closed to new allocations until
+  staff add or extend a block.
+
+The refusal is a 400 on `allocation`: "There is no allocation block for
+*organisation* on *site* covering *date*: nothing is available to allocate
+there."
+
 ## The rules
 
 Checked whenever an award's allocation is set or changed (a `pre_save` on
@@ -57,8 +84,8 @@ marketplace `Resource`), so every path is covered: API orders, awards made
 from a call, option updates directly or by order, and admin edits. Where
 the organisation has blocks on the site:
 
-1. A **new award** must join the site within a block, and its project end
-   no later than the block's end.
+1. A **new award** must join the site within a block (see block control
+   above), and, in a block, its project end no later than the block's end.
 2. An award may not take its block **over budget**: all its awards'
    allocations together may not exceed the block's amount.
 3. An award may not be **reduced below what it has used**. Unspent
@@ -74,7 +101,7 @@ the organisation has blocks on the site:
 A refusal is a 400 that says why, with the figures in the site's unit.
 Any other save of an award is let through, so an award brought in over
 budget can still be synced and reduced, but not raised. Organisations
-without blocks on a site are not limited there.
+without any block are not limited.
 
 A block's amount cannot be lowered below what its awards are allocated, nor
 its dates changed so that one of its awards no longer lies within it (the
@@ -94,7 +121,9 @@ API and the admin both check), and a block with awards cannot be removed.
 - `awards`: each award's dates, allocation and use.
 
 List an organisation's blocks with `?customer_uuid=`; one card per block
-(per site) on the organisation dashboard.
+(per site) on the organisation dashboard. `?covers=<date>` lists the blocks
+whose window holds that date: with `customer_uuid`, the sites open to an
+award joining then.
 
 `GET /api/openportal-allocation-blocks/project_dates/?project_uuid=`, for
 anyone who can see the project, says whether its awards are in blocks and
