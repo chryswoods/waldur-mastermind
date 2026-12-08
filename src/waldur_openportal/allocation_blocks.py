@@ -44,12 +44,14 @@ be synced and reduced. Organisations without any block are not limited.
 import datetime
 import threading
 
+from django.db import transaction
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
 from waldur_core.core import models as core_models
 from waldur_core.logging.middleware import get_event_context
 from waldur_mastermind.marketplace import models as marketplace_models
+from waldur_mastermind.marketplace import utils as marketplace_utils
 from waldur_mastermind.marketplace.enums import OrderStates, OrderTypes
 from waldur_mastermind.marketplace_openportal_remote import PLUGIN_NAME
 from waldur_mastermind.proposal import models as proposal_models
@@ -58,10 +60,16 @@ from . import models, utils
 
 TERMINATED = marketplace_models.Resource.States.TERMINATED
 ROBOT = "system_robot"
+# Where UPDATE_RESOURCE_OPTIONS on an award may come from, as for the
+# marketplace's own option updates.
+OPTION_SOURCES = ["project", "project.customer", "offering.customer"]
 
 # Update orders being completed in this thread: resource pk -> the order's
 # author, who decided the change (see check_order).
 _completing = threading.local()
+# Awards being raised by a move within their block in this thread: the move
+# leaves the block's total unchanged, so its budget is not re-checked.
+_moving = threading.local()
 
 
 def _number(value: float) -> str:
@@ -264,6 +272,8 @@ def check(resource) -> None:
             )
         return
 
+    if resource.pk in getattr(_moving, "pks", ()):
+        return
     others = allocated(block, exclude=resource.pk)
     if others + new > float(block.amount):
         left = max(0.0, float(block.amount) - others)
@@ -568,3 +578,117 @@ def validate_block_change(block, changes: dict) -> None:
                 )
             }
         )
+
+
+def _option_value(value: float):
+    """An allocation as the site's options hold it: whole where it is."""
+    return int(value) if float(value).is_integer() else float(value)
+
+
+def _whole_only(offering) -> bool:
+    option = ((offering.resource_options or {}).get("options") or {}).get(
+        "allocation"
+    ) or {}
+    return option.get("type") == "integer"
+
+
+def move_allocation(block, source, target, amount) -> dict:
+    """Move ``amount`` of allocation from one live award in the block to
+    another, in one transaction: the first is lowered and the second raised
+    by the same, so the block's total is unchanged. Only the first award's
+    unspent allocation (its allocation less what it has used) can move.
+    Saving each award pushes its new allocation to the site, as an option
+    change does. Raises ValidationError on the field concerned."""
+    amount = float(amount)
+    if amount <= 0:
+        raise ValidationError({"amount": "The amount to move must be more than zero."})
+    if source.pk == target.pk:
+        raise ValidationError(
+            {"to_resource_uuid": "An award's allocation cannot move to itself."}
+        )
+    unit = models.site_unit(block.offering)
+    with transaction.atomic():
+        # One move at a time in a block, and each award locked, in a fixed
+        # order, so that nothing changes them between the checks and saves.
+        models.AllocationBlock.objects.select_for_update().get(pk=block.pk)
+        locked = {
+            r.pk: r
+            for r in marketplace_models.Resource.objects.select_for_update()
+            .filter(pk__in=[source.pk, target.pk])
+            .order_by("pk")
+        }
+        source, target = locked[source.pk], locked[target.pk]
+        in_block = set(
+            members(block)
+            .filter(pk__in=[source.pk, target.pk])
+            .values_list("pk", flat=True)
+        )
+        for field, award in (
+            ("from_resource_uuid", source),
+            ("to_resource_uuid", target),
+        ):
+            if award.pk not in in_block:
+                raise ValidationError(
+                    {
+                        field: (
+                            f"Award {award.uuid.hex} is not in allocation block "
+                            f"'{block.name}'."
+                        )
+                    }
+                )
+            if award.state == TERMINATED:
+                raise ValidationError(
+                    {
+                        field: (
+                            f"Award {award.uuid.hex} has been removed from "
+                            f"{block.offering.name}; its allocation cannot change."
+                        )
+                    }
+                )
+            if marketplace_utils.check_pending_order_exists(award):
+                raise ValidationError(
+                    {
+                        field: (
+                            f"Award {award.uuid.hex} has an order in progress; "
+                            "wait for it to finish."
+                        )
+                    }
+                )
+        if _whole_only(block.offering) and not amount.is_integer():
+            raise ValidationError(
+                {"amount": f"{block.offering.name} allocates whole {unit} only."}
+            )
+        current = allocation_of(source.options, source.offering) or 0.0
+        used = award_usage(source)
+        unspent = max(0.0, current - used)
+        if amount > unspent:
+            raise ValidationError(
+                {
+                    "amount": (
+                        f"Award {source.uuid.hex} is allocated {_number(current)} "
+                        f"{unit} and has used {_number(used)} {unit}: only "
+                        f"{_number(unspent)} {unit} is unspent and can move, not "
+                        f"{_number(amount)} {unit}."
+                    )
+                }
+            )
+        source.options = {
+            **(source.options or {}),
+            "allocation": _option_value(current - amount),
+        }
+        source.save()
+        raised = (allocation_of(target.options, target.offering) or 0.0) + amount
+        target.options = {**(target.options or {}), "allocation": _option_value(raised)}
+        _moving.pks = {target.pk}
+        try:
+            target.save()
+        finally:
+            _moving.pks = set()
+    return {
+        "units": unit,
+        "amount": amount,
+        "from_resource_uuid": source.uuid.hex,
+        "from_allocation": float(source.options["allocation"]),
+        "to_resource_uuid": target.uuid.hex,
+        "to_allocation": float(target.options["allocation"]),
+    }

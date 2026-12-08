@@ -13,6 +13,7 @@ from decimal import Decimal
 from unittest import mock
 
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db.models import signals
 from django.test import TestCase
 from freezegun import freeze_time
 from rest_framework import status
@@ -952,3 +953,141 @@ class BlockControlApiTest(AllocationBlockTestBase):
         response = self.post(owner, 100)
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn("nothing is available to allocate", str(response.data))
+
+
+class MoveAllocationTest(AllocationBlockTestBase):
+    """Moving allocation between two live awards in a block: one lowered and
+    the other raised by the same, so the block's total is unchanged."""
+
+    def setUp(self):
+        super().setUp()
+        self.first = self.award(100000)
+        self.second = self.award(100000)
+        self.url = (
+            f"/api/openportal-allocation-blocks/{self.block.uuid.hex}/move_allocation/"
+        )
+        self.client = APIClient()
+        self.staff = structure_factories.UserFactory(is_staff=True)
+        self.saved = []
+
+        def record(sender, instance, **kwargs):
+            if "options" in instance.tracker.changed():
+                self.saved.append(instance.pk)
+
+        signals.post_save.connect(record, sender=marketplace_models.Resource)
+        self.addCleanup(
+            signals.post_save.disconnect, record, sender=marketplace_models.Resource
+        )
+
+    def move(self, amount, source=None, target=None, user=None):
+        self.client.force_authenticate(user or self.staff)
+        return self.client.post(
+            self.url,
+            {
+                "from_resource_uuid": (source or self.first).uuid.hex,
+                "to_resource_uuid": (target or self.second).uuid.hex,
+                "amount": amount,
+            },
+            format="json",
+        )
+
+    def allocations(self):
+        for award in (self.first, self.second):
+            award.refresh_from_db()
+        return self.first.options["allocation"], self.second.options["allocation"]
+
+    def test_a_move(self):
+        self.usage.side_effect = lambda r: 30000.0 if r.pk == self.first.pk else 0.0
+        response = self.move(50000)
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        self.assertEqual(self.allocations(), (50000, 150000))
+        self.assertEqual(response.data["from_allocation"], 50000)
+        self.assertEqual(response.data["to_allocation"], 150000)
+        self.assertEqual(response.data["units"], "COREHR")
+        self.assertEqual(allocation_blocks.allocated(self.block), 200000)
+        # Saved as an option change is, which is what pushes to the site.
+        self.assertEqual(self.saved, [self.first.pk, self.second.pk])
+
+    def test_not_more_than_the_unspent_allocation(self):
+        self.usage.side_effect = lambda r: 60000.0 if r.pk == self.first.pk else 0.0
+        response = self.move(50000)
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("amount", response.data)
+        self.assertIn("only 40,000 COREHR is unspent", str(response.data))
+        self.assertEqual(self.allocations(), (100000, 100000))
+        self.assertEqual(self.saved, [])
+
+    def test_an_award_outside_the_block(self):
+        elsewhere = self.award(
+            100, project=self.project(customer=structure_factories.CustomerFactory())
+        )
+        response = self.move(10, target=elsewhere)
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("to_resource_uuid", response.data)
+        self.assertEqual(self.allocations(), (100000, 100000))
+
+    def test_a_terminated_award(self):
+        self.first.state = marketplace_models.Resource.States.TERMINATED
+        self.first.save()
+        response = self.move(10)
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("from_resource_uuid", response.data)
+
+    def test_a_non_positive_amount(self):
+        for amount in (0, -5):
+            with self.subTest(amount=amount):
+                response = self.move(amount)
+                self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+                self.assertIn("amount", response.data)
+        self.assertEqual(self.allocations(), (100000, 100000))
+
+    def test_not_to_itself(self):
+        response = self.move(10, target=self.first)
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("to_resource_uuid", response.data)
+
+    def test_no_permission(self):
+        response = self.move(10, user=structure_factories.UserFactory())
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(self.allocations(), (100000, 100000))
+
+    def test_those_who_may_update_both_awards_options(self):
+        owner = structure_factories.UserFactory()
+        self.hec.add_user(owner, CustomerRole.OWNER)
+        CustomerRole.OWNER.add_permission(PermissionEnum.UPDATE_RESOURCE_OPTIONS)
+        response = self.move(10, user=owner)
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        # But not if they may update only one of them.
+        other = structure_factories.CustomerFactory()
+        foreign = self.award(100, project=self.project(customer=other))
+        response = self.move(10, target=foreign, user=owner)
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_a_move_in_a_block_over_budget(self):
+        """Possible only for awards brought in from before blocks: a move
+        leaves the total unchanged, so it is still allowed."""
+        marketplace_models.Resource.objects.filter(pk=self.first.pk).update(
+            options={"allocation": 400000}
+        )
+        response = self.move(50000)
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        self.assertEqual(self.allocations(), (350000, 150000))
+
+    def test_not_while_an_order_is_in_progress(self):
+        marketplace_factories.OrderFactory(
+            resource=self.second,
+            project=self.second.project,
+            offering=self.site,
+            type=OrderTypes.UPDATE,
+            state=OrderStates.EXECUTING,
+        )
+        response = self.move(10)
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("to_resource_uuid", response.data)
+
+    def test_whole_units_where_the_site_allocates_them(self):
+        self.site.resource_options = {"options": {"allocation": {"type": "integer"}}}
+        self.site.save()
+        response = self.move("10.5")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("amount", response.data)

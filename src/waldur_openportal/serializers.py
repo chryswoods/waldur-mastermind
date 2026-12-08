@@ -1775,3 +1775,29 @@ class ProjectAllocationDatesSerializer(rf_serializers.Serializer):
     )
     end_date_required = rf_serializers.BooleanField()
     blocks = ProjectAllocationBlockSerializer(many=True)
+
+
+class AllocationMoveSerializer(rf_serializers.Serializer):
+    """Move allocation from one award in a block to another."""
+
+    from_resource_uuid = rf_serializers.UUIDField(
+        help_text="The award to take the allocation from."
+    )
+    to_resource_uuid = rf_serializers.UUIDField(help_text="The award to give it to.")
+    amount = rf_serializers.DecimalField(
+        max_digits=20,
+        decimal_places=4,
+        help_text="How much to move, in the site's unit; no more than the first "
+        "award's allocation less what it has used.",
+    )
+
+
+class AllocationMoveResultSerializer(rf_serializers.Serializer):
+    """Both awards' allocations after a move, in the site's unit."""
+
+    units = rf_serializers.CharField()
+    amount = rf_serializers.FloatField()
+    from_resource_uuid = rf_serializers.CharField()
+    from_allocation = rf_serializers.FloatField()
+    to_resource_uuid = rf_serializers.CharField()
+    to_allocation = rf_serializers.FloatField()

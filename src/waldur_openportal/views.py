@@ -27,7 +27,10 @@ from waldur_core.core.serializers import ReviewCommentSerializer
 from waldur_core.core.validators import StateValidator
 from waldur_core.permissions.enums import PermissionEnum
 from waldur_core.permissions.fixtures import ServiceProviderRole
-from waldur_core.permissions.utils import permission_factory
+from waldur_core.permissions.utils import (
+    has_permission_on_any_source,
+    permission_factory,
+)
 from waldur_core.structure import filters as structure_filters
 from waldur_core.structure import models as structure_models
 from waldur_core.structure import permissions as structure_permissions
@@ -35,6 +38,7 @@ from waldur_core.structure import views as structure_views
 from waldur_core.structure.filters import GenericRoleFilter
 from waldur_core.structure.managers import filter_queryset_for_user
 from waldur_core.structure.permissions import IsAdminOrOwner, _has_owner_access
+from waldur_mastermind.marketplace import models as marketplace_models
 from waldur_mastermind.proposal import models as proposal_models
 from waldur_mastermind.proposal.permissions import CALL_PERMISSION_SOURCES
 
@@ -2481,6 +2485,53 @@ class AllocationBlockViewSet(core_views.ActionsViewSet):
                 allocation_blocks.summary(block)
             ).data
         )
+
+    @extend_schema(
+        request=serializers.AllocationMoveSerializer,
+        responses={status.HTTP_200_OK: serializers.AllocationMoveResultSerializer},
+        description="Move allocation from one live award in the block to another: "
+        "the first is lowered and the second raised by the same, so the block's "
+        "total is unchanged. Only the first award's unspent allocation can move. "
+        "For staff, and for those who may update both awards' options.",
+    )
+    @action(detail=True, methods=["post"], filter_backends=[])
+    def move_allocation(self, request, uuid=None):
+        block = self.get_object()
+        serializer = serializers.AllocationMoveSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        awards = {}
+        for field in ("from_resource_uuid", "to_resource_uuid"):
+            award = (
+                marketplace_models.Resource.objects.filter(
+                    uuid=serializer.validated_data[field]
+                )
+                .select_related("project__customer", "offering")
+                .first()
+            )
+            if award is None:
+                raise ValidationError({field: "There is no such award."})
+            awards[field] = award
+        if not request.user.is_staff and not all(
+            has_permission_on_any_source(
+                request,
+                PermissionEnum.UPDATE_RESOURCE_OPTIONS,
+                award,
+                allocation_blocks.OPTION_SOURCES,
+            )
+            for award in awards.values()
+        ):
+            raise PermissionDenied(
+                "You may not change the allocations of both of these awards."
+            )
+        result = allocation_blocks.move_allocation(
+            block,
+            awards["from_resource_uuid"],
+            awards["to_resource_uuid"],
+            serializer.validated_data["amount"],
+        )
+        return Response(serializers.AllocationMoveResultSerializer(result).data)
+
+    move_allocation_serializer_class = serializers.AllocationMoveSerializer
 
     @extend_schema(
         parameters=[

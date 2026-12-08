@@ -107,6 +107,28 @@ A block's amount cannot be lowered below what its awards are allocated, nor
 its dates changed so that one of its awards no longer lies within it (the
 API and the admin both check), and a block with awards cannot be removed.
 
+## Moving allocation between awards
+
+`POST /api/openportal-allocation-blocks/<uuid>/move_allocation/` with
+`{from_resource_uuid, to_resource_uuid, amount}` lowers the first award by
+`amount` and raises the second by the same, in one transaction, so the
+block's total is unchanged. Both new allocations are saved as an option
+change saves them, which pushes them to the site.
+
+- Both awards must be live (not terminated) awards in this block, have no
+  order in progress, and be different; otherwise a 400 on the field
+  concerned.
+- `amount` must be more than zero and no more than the first award's
+  unspent allocation (its allocation less what it has used); where the
+  site's allocation is a whole number, a whole number. Otherwise a 400 on
+  `amount`.
+- For staff, and for those who may update both awards' options
+  (`UPDATE_RESOURCE_OPTIONS` on their project, organisation or the site's
+  provider); anyone else gets a 403.
+- Block control applies as for any change, and the budget is not re-checked
+  (the total does not change), so a move works in a block brought in over
+  budget.
+
 ## Reporting
 
 `GET /api/openportal-allocation-blocks/<uuid>/summary/`, in the site's unit:
