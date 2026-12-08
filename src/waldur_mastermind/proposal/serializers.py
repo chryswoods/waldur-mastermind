@@ -69,7 +69,7 @@ from waldur_mastermind.proposal.enums import (
     WorkflowStepOutcomes,
 )
 
-from . import models, notification_rules, utils, workflow_service
+from . import models, notification_rules, option_bounds, utils, workflow_service
 from .managers import get_connected_calls, get_reviewed_proposals
 
 logger = logging.getLogger(__name__)
@@ -1172,6 +1172,7 @@ class CallResourceTemplateSerializer(
             "attributes",
             "limits",
             "is_required",
+            "option_bounds",
             "requested_offering",
             "requested_offering_name",
             "requested_offering_uuid",
@@ -1219,6 +1220,24 @@ class CallResourceTemplateSerializer(
                     "Requested offering must be in accepted state"
                 )
         return requested_offering
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        if "option_bounds" in attrs or "requested_offering" in attrs:
+            requested_offering = attrs.get("requested_offering") or getattr(
+                self.instance, "requested_offering", None
+            )
+            bounds = attrs.get(
+                "option_bounds", getattr(self.instance, "option_bounds", None)
+            )
+            try:
+                attrs["option_bounds"] = option_bounds.validate_bounds(
+                    bounds,
+                    requested_offering.offering if requested_offering else None,
+                )
+            except serializers.ValidationError as e:
+                raise serializers.ValidationError({"option_bounds": e.detail})
+        return attrs
 
     def create(self, validated_data):
         validated_data["created_by"] = self.context["request"].user
@@ -1618,6 +1637,11 @@ class RequestedResourceSerializer(
                     self.instance.requested_offering.offering,
                     self.instance.proposal.round,
                 )
+                attrs["attributes"] = option_bounds.check_request(
+                    attrs["attributes"],
+                    self.instance.requested_offering.offering,
+                    self.instance.call_resource_template,
+                )
             return attrs
 
         proposal = attrs["proposal"]
@@ -1639,9 +1663,13 @@ class RequestedResourceSerializer(
             attrs["call_resource_template"] = template
             attrs["requested_offering"] = template.requested_offering
 
-            # Use template's attributes and limits as defaults
-            if not attrs.get("attributes"):
-                attrs["attributes"] = template.attributes
+            # The template's attributes, with its bounded options at their
+            # defaults, under whatever the applicant entered: merged, so a
+            # request that sends only some values keeps the template's others.
+            attrs["attributes"] = {
+                **option_bounds.template_attributes(template),
+                **(attrs.get("attributes") or {}),
+            }
             if not attrs.get("limits"):
                 attrs["limits"] = template.limits
 
@@ -1677,6 +1705,20 @@ class RequestedResourceSerializer(
                             "This offering is not available for direct requests. Please use a resource template."
                         )
                     )
+                # A direct request would escape the bounds its templates set.
+                if (
+                    call.resource_templates.filter(
+                        requested_offering=requested_offering
+                    )
+                    .exclude(option_bounds={})
+                    .exists()
+                ):
+                    raise serializers.ValidationError(
+                        _(
+                            "This call bounds what may be requested from this "
+                            "offering. Please use one of its resource templates."
+                        )
+                    )
 
             attrs["requested_offering"] = requested_offering
         else:
@@ -1690,6 +1732,11 @@ class RequestedResourceSerializer(
             attrs.get("attributes"),
             attrs["requested_offering"].offering,
             proposal.round,
+        )
+        attrs["attributes"] = option_bounds.check_request(
+            attrs.get("attributes"),
+            attrs["requested_offering"].offering,
+            attrs.get("call_resource_template"),
         )
         return attrs
 

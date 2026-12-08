@@ -967,6 +967,13 @@ class CallResourceTemplate(
         default=False,
         help_text="If True, every proposal must include this resource type",
     )
+    option_bounds = models.JSONField(
+        blank=True,
+        default=dict,
+        help_text="Per numeric option of the offering, a default and a min and "
+        'max for what an applicant requests, e.g. {"allocation": {"default": '
+        '10000, "min": 1000, "max": 10000}}. Call managers are not bound by it.',
+    )
     created_by = models.ForeignKey(
         core_models.User,
         on_delete=models.SET_NULL,

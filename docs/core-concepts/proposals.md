@@ -406,6 +406,35 @@ graph TB
 }
 ```
 
+### Bounds on what applicants request
+
+A template can also bound each numeric option of its offering (an
+`integer` or `money` user input, such as an OpenPortal-Remote site's
+`allocation`) with `option_bounds`:
+
+```json
+{"allocation": {"default": 10000, "min": 1000, "max": 20000}}
+```
+
+- An applicant who requests from the template gets the `default` unless they
+  enter a value, which must lie within `min` and `max` and within the
+  offering's own `min` and `max` for that option; otherwise a 400 on
+  `attributes`. The same `default`, `min` and `max` fixes the value.
+- The template's `attributes` and the applicant's are merged, the
+  applicant's taking precedence, so a request that sends only some values
+  keeps the template's others.
+- Where a call's templates bound an offering, it cannot be requested
+  directly (without a template), which would escape the bounds.
+- Bounds are checked when the template is saved: each must name a numeric
+  option of the offering, with `min <= default <= max`, all within the
+  option's own limits.
+- They bind the applicant's request only. Call managers set awarded amounts
+  freely; whatever the marketplace enforces when the award is made (such as
+  allocation blocks) still applies.
+
+Requests without a template are still held to the offering's own `min` and
+`max` for each numeric option.
+
 ## Review System Architecture
 
 ### Conflict of Interest Detection

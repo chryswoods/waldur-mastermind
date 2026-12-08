@@ -528,7 +528,7 @@ def _resource_options_from(
     """The resource's options, as an order for the same attributes sets them.
 
     The values of the offering's resource options are read from the awarded
-    attributes -- the Formbricks GPUh amount is one -- so that the provider
+    attributes -- an OpenPortal-Remote allocation is one -- so that the provider
     reads the awarded amount from ``Resource.options`` exactly as it does for
     a resource ordered through the marketplace (see OrderCreateSerializer).
     """
