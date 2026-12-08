@@ -1,10 +1,9 @@
 import logging
 
-from django.db.models.signals import post_save
-
 from waldur_mastermind.marketplace import models as marketplace_models
 from waldur_mastermind.marketplace import utils as marketplace_utils
 from waldur_mastermind.marketplace_openportal_remote import PLUGIN_NAME
+from waldur_openportal import models as openportal_models
 
 logger = logging.getLogger(__name__)
 
@@ -72,84 +71,110 @@ def sync_component_user_usage_when_allocation_user_usage_is_submitted(
     marketplace_utils.sync_component_user_usage(instance, PLUGIN_NAME)
 
 
-def sync_offering_resource_options(sender, instance, **kwargs):
-    logger.debug(
-        f"Synchronizing OpenPortal Remote resource options for Offering {instance}"
-    )
+def _site_option(offering, name):
+    """A setting of the site (the offering's service settings), or None."""
+    if not offering.scope:
+        return None
+    try:
+        return offering.scope.get_option(name)
+    except Exception as e:
+        logger.error(f"Error getting {name} from scope: {e}")
+        return None
 
+
+def _as_int(value, name):
+    if value is None or value == "":
+        return None
+    try:
+        return int(value)
+    except (ValueError, TypeError) as e:
+        logger.error(f"Error converting {name} to int: {e}.")
+        return None
+
+
+def _add_option_if_missing(options, name, definition) -> tuple[dict, bool]:
+    """``options`` ({"options": {...}, "order": [...]}) with ``name`` added if
+    it is missing; an option already there is left exactly as it is."""
+    if (
+        not isinstance(options, dict)
+        or not isinstance(options.get("options"), dict)
+        or not isinstance(options.get("order"), list)
+    ):
+        options = {
+            "options": dict((options or {}).get("options") or {})
+            if isinstance(options, dict)
+            else {},
+            "order": list((options or {}).get("order") or [])
+            if isinstance(options, dict)
+            else [],
+        }
+        changed = True
+    else:
+        options = {
+            "options": dict(options["options"]),
+            "order": list(options["order"]),
+        }
+        changed = False
+    if name not in options["options"]:
+        options["options"][name] = definition
+        changed = True
+    if name not in options["order"]:
+        options["order"].append(name)
+        changed = True
+    return options, changed
+
+
+def sync_offering_resource_options(sender, instance, **kwargs):
+    """An OpenPortal-Remote site's awards take their allocation from the
+    resource option "allocation", which an order sets from its user input of
+    the same name. Add both if they are missing; options already there, as
+    staff set them, are left alone."""
     offering: marketplace_models.Offering = instance
     if offering.type != PLUGIN_NAME:
-        logger.debug(f"Skipping as {offering.type} is not {PLUGIN_NAME}")
         return
 
-    # check to make sure that the offering has the right resource_options
-    is_dirty = False
+    unit = openportal_models.site_unit(offering)
+    max_allocation = _as_int(_site_option(offering, "max_allocation"), "max_allocation")
+    default_allocation = _as_int(
+        _site_option(offering, "default_allocation"), "default_allocation"
+    )
 
-    if (
-        offering.resource_options is None
-        or not isinstance(offering.resource_options, dict)
-        or not isinstance(offering.resource_options.get("options"), dict)
-        or not isinstance(offering.resource_options.get("order"), list)
-    ):
-        # this is the default from Waldur
-        is_dirty = True
-        offering.resource_options = {"options": {}, "order": []}
-
-    if "allocation" not in offering.resource_options["order"]:
-        # add allocation to the order
-        offering.resource_options["order"].append("allocation")
-
-    # The service settings are held in the offerings scope
-    max_allocation = None
-
-    if offering.scope:
-        try:
-            max_allocation = offering.scope.get_option("max_allocation")
-        except Exception as e:
-            logger.error(f"Error getting max_allocation from scope: {e}")
-
-    allocation_options = {
+    resource_option = {
         "type": "integer",
         "label": "Allocation",
         "help_text": "Allocation in resource units",
         "required": False,
         "min": 0,
     }
-
+    user_input = {
+        "type": "integer",
+        "label": f"Allocation ({unit})",
+        "help_text": f"The allocation to award, in {unit}.",
+        "required": False,
+        "min": 0,
+    }
     if max_allocation is not None:
-        try:
-            allocation_options["max"] = int(max_allocation)
-        except (ValueError, TypeError) as e:
-            logger.error(f"Error converting max_allocation to int: {e}.")
+        resource_option["max"] = max_allocation
+        user_input["max"] = max_allocation
+    if default_allocation is not None:
+        user_input["default"] = default_allocation
 
-    if "options" not in offering.resource_options:
-        # initialize options if not present
-        is_dirty = True
-        offering.resource_options["options"] = {}
+    resource_options, resource_changed = _add_option_if_missing(
+        offering.resource_options, "allocation", resource_option
+    )
+    options, options_changed = _add_option_if_missing(
+        offering.options, "allocation", user_input
+    )
+    if not (resource_changed or options_changed):
+        return
 
-    if (
-        is_dirty
-        or offering.resource_options["options"].get("allocation") != allocation_options
-    ):
-        # update allocation options if they are different
-        logger.info(
-            f"Updating allocation options for offering {offering.uuid} with {allocation_options}"
-        )
-
-        offering.resource_options["options"]["allocation"] = allocation_options
-
-        # 1. Disconnect the receiver
-        post_save.disconnect(
-            sync_offering_resource_options,
-            sender=marketplace_models.Offering,
-        )
-
-        try:
-            # 2. Save the instance
-            offering.save(update_fields=["resource_options"])
-        finally:
-            # 3. Reconnect the receiver
-            post_save.connect(
-                sync_offering_resource_options,
-                sender=marketplace_models.Offering,
-            )
+    logger.info(
+        "Adding the allocation option to OpenPortal-Remote offering %s",
+        offering.uuid.hex,
+    )
+    offering.resource_options = resource_options
+    offering.options = options
+    # A queryset update sends no signal, so this handler is not run again.
+    marketplace_models.Offering.objects.filter(pk=offering.pk).update(
+        resource_options=resource_options, options=options
+    )
