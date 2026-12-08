@@ -428,6 +428,12 @@ A template can also bound each numeric option of its offering (an
 - Bounds are checked when the template is saved: each must name a numeric
   option of the offering, with `min <= default <= max`, all within the
   option's own limits.
+- Call managers can change a template at any time (unless the call is
+  archived), even while rounds are open. A request is checked when it is
+  made or changed, and again when its proposal is **submitted**, against the
+  bounds and the offering's limits as they stand then: a proposal whose
+  request no longer fits (bounds lowered since) cannot be submitted until
+  the request is changed. Submitted proposals are not re-checked.
 - They bind the applicant's request only. Call managers set awarded amounts
   freely; whatever the marketplace enforces when the award is made (such as
   allocation blocks) still applies.

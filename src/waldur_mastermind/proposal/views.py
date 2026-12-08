@@ -74,6 +74,7 @@ from waldur_mastermind.proposal import (
     exports,
     filters,
     models,
+    option_bounds,
     orcid_service,
     reports,
     review_import,
@@ -297,6 +298,36 @@ def validate_requested_amounts_present(proposal):
                 "Requested amounts are missing for the following offerings: %(offerings)s."
             )
             % {"offerings": ", ".join(missing)}
+        )
+
+
+def validate_requested_amounts_within_bounds(proposal):
+    """Each resource request must fit its template's bounds and its offering's
+    limits as they stand when the proposal is submitted. A request is checked
+    when it is made or changed; this catches one made before the call's
+    bounds were revised."""
+    problems = []
+    for requested in models.RequestedResource.objects.filter(
+        proposal=proposal
+    ).select_related("requested_offering__offering", "call_resource_template"):
+        offering = requested.requested_offering.offering
+        try:
+            option_bounds.check_request(
+                requested.attributes, offering, requested.call_resource_template
+            )
+        except exceptions.ValidationError as e:
+            detail = e.detail.get("attributes", e.detail)
+            messages = detail if isinstance(detail, list) else [detail]
+            label = (
+                requested.call_resource_template.name
+                if requested.call_resource_template
+                else offering.name
+            )
+            problems.extend(f"{label}: {message}" for message in messages)
+    if problems:
+        raise exceptions.ValidationError(
+            _("Some resource requests no longer fit the call's limits. %(problems)s")
+            % {"problems": " ".join(str(p) for p in problems)}
         )
 
 
@@ -3683,6 +3714,7 @@ class ProposalViewSet(
         validate_project_details_complete,
         validate_documents_present,
         validate_requested_amounts_present,
+        validate_requested_amounts_within_bounds,
         validate_purchase_orders_present,
         validate_proposal_manager_present,
     ]

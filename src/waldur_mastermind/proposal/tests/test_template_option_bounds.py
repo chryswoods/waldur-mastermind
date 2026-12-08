@@ -4,11 +4,13 @@ applicant gets the default unless they enter a value, which must lie within
 the template's bounds and the offering's own."""
 
 import datetime
+from unittest import mock
 
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APITestCase
 
+from waldur_core.permissions.fixtures import ProposalRole
 from waldur_core.structure.tests import factories as structure_factories
 from waldur_mastermind.marketplace.tests import factories as marketplace_factories
 from waldur_mastermind.proposal import models
@@ -18,6 +20,7 @@ from waldur_mastermind.proposal.enums import (
     RequestedOfferingStates,
 )
 from waldur_mastermind.proposal.tests import factories as proposal_factories
+from waldur_mastermind.proposal.tests import fixtures as proposal_fixtures
 
 OPTIONS = {
     "options": {
@@ -173,3 +176,72 @@ class TemplateOptionBoundsTest(APITestCase):
             format="json",
         )
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+
+@mock.patch(
+    "waldur_mastermind.proposal.views.tasks.notify_user_about_proposal_state_update.delay"
+)
+@mock.patch(
+    "waldur_mastermind.proposal.views.tasks.notify_call_managers_about_new_proposal_submission.delay"
+)
+class SubmissionRechecksBoundsTest(APITestCase):
+    """A request is checked when it is made or changed; submission checks it
+    again against the bounds as they stand, in case they were revised since."""
+
+    def setUp(self):
+        self.fixture = proposal_fixtures.ProposalFixture()
+        self.proposal = self.fixture.proposal
+        self.proposal.state = ProposalStates.DRAFT
+        self.proposal.save()
+        self.proposal.add_user(self.proposal.created_by, ProposalRole.MANAGER)
+        models.CallWorkflowStep.objects.filter(call=self.proposal.round.call).delete()
+        self.proposal.requestedresource_set.all().delete()
+        offering = self.fixture.offering
+        offering.components.all().delete()  # no amount to name
+        offering.options = OPTIONS
+        offering.save()
+        self.offering = offering
+        requested_offering = proposal_factories.RequestedOfferingFactory(
+            call=self.fixture.call,
+            offering=offering,
+            state=RequestedOfferingStates.ACCEPTED,
+        )
+        self.template = proposal_factories.CallResourceTemplateFactory(
+            call=self.fixture.call,
+            requested_offering=requested_offering,
+            name="Small",
+            attributes={},
+            option_bounds=BOUNDS,
+        )
+        self.requested = proposal_factories.RequestedResourceFactory(
+            proposal=self.proposal,
+            requested_offering=requested_offering,
+            call_resource_template=self.template,
+            resource=None,
+            attributes={"allocation": 15000},
+        )
+        self.url = proposal_factories.ProposalFactory.get_url(self.proposal, "submit")
+        self.client.force_authenticate(self.fixture.staff)
+
+    def test_a_request_within_the_bounds_is_submitted(self, *mocks):
+        response = self.client.post(self.url)
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+
+    def test_bounds_lowered_since_refuse_it(self, *mocks):
+        self.template.option_bounds = {"allocation": {"default": 5000, "max": 10000}}
+        self.template.save()
+        response = self.client.post(self.url)
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        message = str(response.data)
+        self.assertIn("Small", message)
+        self.assertIn("no more than 10,000", message)
+        self.proposal.refresh_from_db()
+        self.assertEqual(self.proposal.state, ProposalStates.DRAFT)
+
+    def test_the_offerings_own_limits_too(self, *mocks):
+        self.requested.call_resource_template = None
+        self.requested.attributes = {"allocation": 60000}
+        self.requested.save()
+        response = self.client.post(self.url)
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn(self.offering.name, str(response.data))
