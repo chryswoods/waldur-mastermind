@@ -29,9 +29,11 @@ def _number(value) -> Decimal | None:
     if value is None or value == "" or isinstance(value, bool):
         return None
     try:
-        return Decimal(str(value).strip())
+        number = Decimal(str(value).strip())
     except (InvalidOperation, ValueError):
         return None
+    # NaN and infinities are not amounts, and NaN cannot be compared.
+    return number if number.is_finite() else None
 
 
 def _display(value: Decimal) -> str:

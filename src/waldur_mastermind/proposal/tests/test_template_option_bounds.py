@@ -126,7 +126,7 @@ class TemplateOptionBoundsTest(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
 
     def test_a_value_outside_them_is_refused(self):
-        for value in (500, 25000):
+        for value in (500, 25000, "NaN", "Infinity", "sNaN"):
             with self.subTest(value=value):
                 response = self.request(attributes={"allocation": value})
                 self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)

@@ -1110,6 +1110,7 @@ def get_remote_project_usage_report(
     remote_project: "models.RemoteProject",
     range_start: datetime.date,
     range_end: datetime.date,
+    windows: "list[AwardWindow] | None" = None,
 ):
     """The award's usage over [range_start, range_end], as one report.
 
@@ -1133,9 +1134,14 @@ def get_remote_project_usage_report(
     """
     import openportal
 
-    windows = get_remote_project_windows(remote_project)
+    # ``windows``: only these of the award's windows (the ones a caller may
+    # see); by default all of them. The report's label is the award's either
+    # way.
+    all_windows = get_remote_project_windows(remote_project)
+    if windows is None:
+        windows = all_windows
     label = remote_project.identifier or next(
-        (window.key for window in reversed(windows) if window.key), None
+        (window.key for window in reversed(all_windows) if window.key), None
     )
     if label is None:
         return None
@@ -1179,6 +1185,7 @@ def get_remote_project_storage_report(
     remote_project: "models.RemoteProject",
     range_start: datetime.date,
     range_end: datetime.date,
+    windows: "list[AwardWindow] | None" = None,
 ):
     """The award's storage snapshots over [range_start, range_end], as one report.
 
@@ -1201,9 +1208,14 @@ def get_remote_project_storage_report(
     """
     import openportal
 
-    windows = get_remote_project_windows(remote_project)
+    # ``windows``: only these of the award's windows (the ones a caller may
+    # see); by default all of them. The report's label is the award's either
+    # way.
+    all_windows = get_remote_project_windows(remote_project)
+    if windows is None:
+        windows = all_windows
     label = remote_project.identifier or next(
-        (window.key for window in reversed(windows) if window.key), None
+        (window.key for window in reversed(all_windows) if window.key), None
     )
     if label is None:
         return None

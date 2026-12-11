@@ -585,11 +585,15 @@ def _option_value(value: float):
     return int(value) if float(value).is_integer() else float(value)
 
 
-def _whole_only(offering) -> bool:
-    option = ((offering.resource_options or {}).get("options") or {}).get(
+def _allocation_option(offering) -> dict:
+    """The site's "allocation" resource option: its type and limits."""
+    return ((offering.resource_options or {}).get("options") or {}).get(
         "allocation"
     ) or {}
-    return option.get("type") == "integer"
+
+
+def _whole_only(offering) -> bool:
+    return _allocation_option(offering).get("type") == "integer"
 
 
 def move_allocation(block, source, target, amount) -> dict:
@@ -678,6 +682,18 @@ def move_allocation(block, source, target, amount) -> dict:
         }
         source.save()
         raised = (allocation_of(target.options, target.offering) or 0.0) + amount
+        # The site's limit on one award, as an option change is held to.
+        cap = _allocation_option(block.offering).get("max")
+        if cap not in (None, "") and raised > float(cap):
+            raise ValidationError(
+                {
+                    "amount": (
+                        f"{block.offering.name} allows an award at most "
+                        f"{_number(float(cap))} {unit}; award {target.uuid.hex} "
+                        f"would have {_number(raised)} {unit}."
+                    )
+                }
+            )
         target.options = {**(target.options or {}), "allocation": _option_value(raised)}
         _moving.pks = {target.pk}
         try:

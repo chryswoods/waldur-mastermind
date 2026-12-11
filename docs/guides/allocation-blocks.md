@@ -124,7 +124,12 @@ change saves them, which pushes them to the site.
   `amount`.
 - For staff, and for those who may update both awards' options
   (`UPDATE_RESOURCE_OPTIONS` on their project, organisation or the site's
-  provider); anyone else gets a 403.
+  provider). The block is looked up among those the caller may see, so
+  another organisation's block is a 404; an award that does not exist and
+  one the caller may not change get the same 400. The terms-of-service
+  consent check of an option change applies.
+- The receiving award may not exceed the site's limit on one award (the
+  `allocation` resource option's `max`).
 - Block control applies as for any change, and the budget is not re-checked
   (the total does not change), so a move works in a block brought in over
   budget.

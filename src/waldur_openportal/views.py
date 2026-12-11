@@ -36,9 +36,13 @@ from waldur_core.structure import models as structure_models
 from waldur_core.structure import permissions as structure_permissions
 from waldur_core.structure import views as structure_views
 from waldur_core.structure.filters import GenericRoleFilter
-from waldur_core.structure.managers import filter_queryset_for_user
+from waldur_core.structure.managers import (
+    filter_queryset_for_user,
+    get_visible_projects,
+)
 from waldur_core.structure.permissions import IsAdminOrOwner, _has_owner_access
 from waldur_mastermind.marketplace import models as marketplace_models
+from waldur_mastermind.marketplace import permissions as marketplace_permissions
 from waldur_mastermind.proposal import models as proposal_models
 from waldur_mastermind.proposal.permissions import CALL_PERMISSION_SOURCES
 
@@ -2224,6 +2228,7 @@ class RemoteProjectViewSet(core_views.ActionsViewSet):
         query.is_valid(raise_exception=True)
 
         windows = utils.get_remote_project_windows(remote_project)
+        visible = self._visible_windows(windows)
         start = query.validated_data.get("start") or (
             windows[0].start if windows else None
         )
@@ -2231,14 +2236,16 @@ class RemoteProjectViewSet(core_views.ActionsViewSet):
 
         report = None
         if start is not None and start <= end:
-            report = utils.get_remote_project_usage_report(remote_project, start, end)
+            report = utils.get_remote_project_usage_report(
+                remote_project, start, end, windows=visible
+            )
 
         data = {
             "start": start,
             "end": end,
             "total_hours": float(report.total_usage.hours) if report else 0.0,
             "report": json.loads(report.to_json()) if report else None,
-            "windows": self._windows_data(windows),
+            "windows": self._windows_data(windows, visible),
         }
         return Response(serializers.RemoteProjectUsageReportSerializer(data).data)
 
@@ -2265,6 +2272,7 @@ class RemoteProjectViewSet(core_views.ActionsViewSet):
         query.is_valid(raise_exception=True)
 
         windows = utils.get_remote_project_windows(remote_project)
+        visible = self._visible_windows(windows)
         start = query.validated_data.get("start") or (
             windows[0].start if windows else None
         )
@@ -2272,7 +2280,9 @@ class RemoteProjectViewSet(core_views.ActionsViewSet):
 
         report = None
         if start is not None and start <= end:
-            report = utils.get_remote_project_storage_report(remote_project, start, end)
+            report = utils.get_remote_project_storage_report(
+                remote_project, start, end, windows=visible
+            )
 
         data = {
             "start": start,
@@ -2281,19 +2291,37 @@ class RemoteProjectViewSet(core_views.ActionsViewSet):
                 report.generated_at if report and not report.is_empty() else None
             ),
             "report": json.loads(report.to_json()) if report else None,
-            "windows": self._windows_data(windows),
+            "windows": self._windows_data(windows, visible),
         }
         return Response(serializers.RemoteProjectStorageReportSerializer(data).data)
 
+    def _visible_windows(self, windows):
+        """The windows whose project the caller may see; staff and support see
+        all. An award can move between projects, including to another
+        organisation's, and the caller is shown neither who held it before
+        nor the usage (per user) charged while they did."""
+        user = self.request.user
+        if user.is_staff or user.is_support:
+            return list(windows)
+        visible_ids = set(get_visible_projects(user))
+        return [w for w in windows if w.project and w.project.id in visible_ids]
+
     @staticmethod
-    def _windows_data(windows):
+    def _windows_data(windows, visible):
+        """Every window's dates; a project's identity only where the caller
+        may see it."""
+        shown = {id(window) for window in visible}
         return [
             {
-                "project_uuid": window.project.uuid if window.project else None,
-                "project_name": window.project.name if window.project else None,
+                "project_uuid": window.project.uuid
+                if window.project and id(window) in shown
+                else None,
+                "project_name": window.project.name
+                if window.project and id(window) in shown
+                else None,
                 "start": window.start,
                 "end": window.end,
-                "project_identifier": window.key,
+                "project_identifier": window.key if id(window) in shown else None,
             }
             for window in windows
         ]
@@ -2518,8 +2546,10 @@ class AllocationBlockViewSet(core_views.ActionsViewSet):
         "total is unchanged. Only the first award's unspent allocation can move. "
         "For staff, and for those who may update both awards' options.",
     )
-    @action(detail=True, methods=["post"], filter_backends=[])
+    @action(detail=True, methods=["post"])
     def move_allocation(self, request, uuid=None):
+        # The block is looked up among those the caller may see, so another
+        # organisation's block is not found, and its name is never shown.
         block = self.get_object()
         serializer = serializers.AllocationMoveSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -2532,21 +2562,21 @@ class AllocationBlockViewSet(core_views.ActionsViewSet):
                 .select_related("project__customer", "offering")
                 .first()
             )
-            if award is None:
-                raise ValidationError({field: "There is no such award."})
+            # An award that does not exist and one the caller may not change
+            # get the same answer, so neither reveals the other.
+            if award is None or not (
+                request.user.is_staff
+                or has_permission_on_any_source(
+                    request,
+                    PermissionEnum.UPDATE_RESOURCE_OPTIONS,
+                    award,
+                    allocation_blocks.OPTION_SOURCES,
+                )
+            ):
+                raise ValidationError({field: "There is no such award you may change."})
+            # As for any change of an award's options.
+            marketplace_permissions.check_tos_consent_permission(request, self, award)
             awards[field] = award
-        if not request.user.is_staff and not all(
-            has_permission_on_any_source(
-                request,
-                PermissionEnum.UPDATE_RESOURCE_OPTIONS,
-                award,
-                allocation_blocks.OPTION_SOURCES,
-            )
-            for award in awards.values()
-        ):
-            raise PermissionDenied(
-                "You may not change the allocations of both of these awards."
-            )
         result = allocation_blocks.move_allocation(
             block,
             awards["from_resource_uuid"],

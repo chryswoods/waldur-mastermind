@@ -1047,9 +1047,32 @@ class MoveAllocationTest(AllocationBlockTestBase):
         self.assertIn("to_resource_uuid", response.data)
 
     def test_no_permission(self):
+        """Someone outside the organisation does not find its block."""
         response = self.move(10, user=structure_factories.UserFactory())
-        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
         self.assertEqual(self.allocations(), (100000, 100000))
+
+    def test_another_organisations_block_is_not_found(self):
+        owner = structure_factories.UserFactory()
+        other = structure_factories.CustomerFactory()
+        other.add_user(owner, CustomerRole.OWNER)
+        CustomerRole.OWNER.add_permission(PermissionEnum.UPDATE_RESOURCE_OPTIONS)
+        response = self.move(10, user=owner)
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+        self.assertNotIn(self.block.name, str(response.data))
+
+    def test_not_beyond_the_sites_limit_on_one_award(self):
+        self.site.resource_options = {
+            "options": {"allocation": {"type": "integer", "max": 120000}}
+        }
+        self.site.save()
+        response = self.move(30000)
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("amount", response.data)
+        self.assertIn("120,000", str(response.data))
+        self.assertEqual(self.allocations(), (100000, 100000))
+        response = self.move(20000)
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
 
     def test_those_who_may_update_both_awards_options(self):
         owner = structure_factories.UserFactory()
@@ -1061,7 +1084,19 @@ class MoveAllocationTest(AllocationBlockTestBase):
         other = structure_factories.CustomerFactory()
         foreign = self.award(100, project=self.project(customer=other))
         response = self.move(10, target=foreign, user=owner)
-        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("to_resource_uuid", response.data)
+        # An award that does not exist gets the same answer.
+        missing = self.client.post(
+            self.url,
+            {
+                "from_resource_uuid": self.first.uuid.hex,
+                "to_resource_uuid": "0" * 32,
+                "amount": 10,
+            },
+            format="json",
+        )
+        self.assertEqual(missing.data, response.data)
 
     def test_a_move_in_a_block_over_budget(self):
         """Possible only for awards brought in from before blocks: a move

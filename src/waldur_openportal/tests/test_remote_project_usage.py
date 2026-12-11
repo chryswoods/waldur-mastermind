@@ -16,6 +16,7 @@ from django.test import TestCase
 from django.urls import reverse
 from rest_framework import status, test
 
+from waldur_core.permissions.fixtures import ProjectRole
 from waldur_core.structure.tests import factories as structure_factories
 from waldur_core.structure.tests import fixtures as structure_fixtures
 from waldur_openportal import config as openportal_config
@@ -417,3 +418,49 @@ class BackfillTest(RecordKeyTest):
         self.award.save()
         _attach(self.award, self.y, "drifted.awards", _dt(2026, 3, 1))
         self.assertEqual(self.backfill()["open keys disagreeing with project"], 1)
+
+
+class OtherOrganisationsWindowsTest(AwardTestMixin, test.APITransactionTestCase):
+    """An award that moved here from another organisation's project: its
+    holder sees the dates it was elsewhere, but not whose project it was nor
+    the usage (per user) charged there."""
+
+    def setUp(self):
+        super().setUp()
+        self.x = structure_factories.ProjectFactory()  # another organisation
+        self.moved_on_the_10th()
+        _cache(X_KEY, {_d(2): 1}, user=f"bob.{X_KEY}")
+        _cache(Y_KEY, {_d(12): 4}, user=f"alice.{Y_KEY}")
+        self.member = structure_factories.UserFactory()
+        self.y.add_user(self.member, ProjectRole.MEMBER)
+
+    def get(self, name, user):
+        self.client.force_authenticate(user)
+        return self.client.get(
+            reverse(
+                f"openportal-remote-project-{name}",
+                kwargs={"uuid": self.award.uuid.hex},
+            )
+        )
+
+    def test_the_holder_sees_only_their_own_windows(self):
+        for name in ("usage-report", "storage-report"):
+            with self.subTest(name=name):
+                response = self.get(name, self.member)
+                self.assertEqual(response.status_code, status.HTTP_200_OK)
+                earlier, mine = response.data["windows"]
+                self.assertIsNone(earlier["project_uuid"])
+                self.assertIsNone(earlier["project_name"])
+                self.assertIsNone(earlier["project_identifier"])
+                self.assertEqual(earlier["start"], _d(1))
+                self.assertEqual(mine["project_uuid"], self.y.uuid.hex)
+        response = self.get("usage-report", self.member)
+        self.assertEqual(response.data["total_hours"], 4)
+        self.assertNotIn("bob", json.dumps(response.data["report"]))
+
+    def test_staff_see_everything(self):
+        response = self.get(
+            "usage-report", structure_factories.UserFactory(is_staff=True)
+        )
+        self.assertEqual(response.data["total_hours"], 5)
+        self.assertEqual(response.data["windows"][0]["project_uuid"], self.x.uuid.hex)
