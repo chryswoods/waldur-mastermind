@@ -82,13 +82,16 @@ class UserInfoVisibilityTest(InfoVisibilityMixin, test.APITestCase):
         self.assertFalse(models.UserInfo.objects.filter(user=stranger).exists())
 
     def test_set_shortname_is_refused_before_anything_is_written(self):
-        # Only staff may PUT here (IsAdminOrReadOnly), whoever the user is.
+        # In this fork set_shortname is open to any signed-in user for their
+        # own account (the owner-or-staff check authorises it), so a user the
+        # caller cannot see is not found, rather than forbidden: that does not
+        # reveal whether the account exists.
         stranger = structure_factories.UserFactory()
         url = reverse(
             "openportal-userinfo-set-shortname", kwargs={"user": stranger.uuid.hex}
         )
         outsider = structure_factories.UserFactory()
-        self.assertEqual(self.put(url, outsider, {"shortname": "x"}).status_code, 403)
+        self.assertEqual(self.put(url, outsider, {"shortname": "x"}).status_code, 404)
         self.assertFalse(models.UserInfo.objects.filter(user=stranger).exists())
         url = reverse(
             "openportal-userinfo-set-shortname",

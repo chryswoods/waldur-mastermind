@@ -51,8 +51,10 @@ class PermissionsTest(SetShortnameTest):
         self.assertEqual(self.get_shortname(), "alice1")
 
     def test_user_cannot_set_a_shortname_for_another_user(self):
+        # A user the caller cannot see is not found, so the answer does not
+        # reveal whether the account exists.
         response = self.set_shortname("alice1", as_user=self.other)
-        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
         self.assertIsNone(self.get_shortname())
 
 
