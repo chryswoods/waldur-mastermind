@@ -188,6 +188,8 @@ class Saml2LogoutCompleteTest(test.APITestCase):
         response = self.client.get(self.url, {"SAMLRequest": LOGOUT_REQUEST})
 
         self.assertIn("logout_failed", response["Location"])
+        # A code, never displayable text (#1350).
+        self.assertRegex(response["Location"], r"[?&]code=saml2_[a-z_]+$")
         self.assert_still_logged_in()
 
     def test_logout_requested_for_another_subject_keeps_session(self):
@@ -240,6 +242,8 @@ class Saml2LogoutCompleteTest(test.APITestCase):
 
         self.assertEqual(response.status_code, status.HTTP_302_FOUND)
         self.assertIn("logout_failed", response["Location"])
+        # A code, never displayable text (#1350).
+        self.assertRegex(response["Location"], r"[?&]code=saml2_[a-z_]+$")
         self.assert_still_logged_in()
 
     def test_confirmed_logout_request_ends_session_even_if_the_reply_fails(self):
@@ -254,6 +258,8 @@ class Saml2LogoutCompleteTest(test.APITestCase):
         response = self.client.get(self.url, {"SAMLRequest": LOGOUT_REQUEST})
 
         self.assertIn("logout_failed", response["Location"])
+        # A code, never displayable text (#1350).
+        self.assertRegex(response["Location"], r"[?&]code=saml2_[a-z_]+$")
         self.assert_session_ended(tokens_revoked=True)
 
     def test_logout_without_session_succeeds(self):
@@ -337,6 +343,8 @@ class Saml2LogoutStartTest(test.APITestCase):
         response = self.client.get(self.url)
 
         self.assertIn("logout_failed", response["Location"])
+        # A code, never displayable text (#1350).
+        self.assertRegex(response["Location"], r"[?&]code=saml2_[a-z_]+$")
         self.saml_client.global_logout.assert_not_called()
 
     def test_logout_is_started_after_the_portal_logout(self):

@@ -206,6 +206,8 @@ class Saml2ResponseSignatureTest(Saml2SignedMessagesTestCase):
 
         self.assertEqual(response.status_code, status.HTTP_302_FOUND)
         self.assertIn("login_failed", response["Location"])
+        # A code, never displayable text (#1349).
+        self.assertRegex(response["Location"], r"[?&]code=saml2_[a-z_]+$")
         self.assertNotIn("_auth_user_id", self.client.session)
 
     def test_response_claiming_known_identity_provider_but_signed_with_another_key_is_rejected(
@@ -215,6 +217,8 @@ class Saml2ResponseSignatureTest(Saml2SignedMessagesTestCase):
 
         self.assertEqual(response.status_code, status.HTTP_302_FOUND)
         self.assertIn("login_failed", response["Location"])
+        # A code, never displayable text (#1349).
+        self.assertRegex(response["Location"], r"[?&]code=saml2_[a-z_]+$")
 
     def test_unsigned_response_is_rejected_even_if_response_signature_is_optional(
         self,
@@ -228,6 +232,8 @@ class Saml2ResponseSignatureTest(Saml2SignedMessagesTestCase):
 
         self.assertEqual(response.status_code, status.HTTP_302_FOUND)
         self.assertIn("login_failed", response["Location"])
+        # A code, never displayable text (#1349).
+        self.assertRegex(response["Location"], r"[?&]code=saml2_[a-z_]+$")
         self.assertNotIn("_auth_user_id", self.client.session)
 
     def login_started_in_waldur(self, allow_unsolicited):
@@ -257,3 +263,5 @@ class Saml2ResponseSignatureTest(Saml2SignedMessagesTestCase):
     ):
         response = self.login_started_in_waldur(allow_unsolicited=False)
         self.assertIn("login_failed", response["Location"])
+        # A code, never displayable text (#1349).
+        self.assertRegex(response["Location"], r"[?&]code=saml2_[a-z_]+$")

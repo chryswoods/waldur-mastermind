@@ -2584,6 +2584,10 @@ PUBLIC_CONSTANCE_SETTINGS = (
     "LOGIN_PAGE_LAYOUT",
     "LOGIN_PAGE_VIDEO_URL",
     "LOGIN_PAGE_STATS",
+    # The login-failed page shows these for the oidc_blocked and
+    # oidc_uninvited codes (core.enums.LoginFailureCode).
+    "OIDC_BLOCKED_LOGIN_RESPONSE_MESSAGE",
+    "OIDC_BLOCK_CREATION_OF_UNINVITED_USERS_RESPONSE_MESSAGE",
     "LOGIN_PAGE_CAROUSEL_SLIDES",
     "LOGIN_PAGE_NEWS",
     "MARKETPLACE_LANDING_PAGE",

@@ -34,6 +34,7 @@ from waldur_auth_social.utils import (
 )
 from waldur_core.core import permissions as core_permissions
 from waldur_core.core.authentication import refresh_token, set_authentication_method
+from waldur_core.core.enums import LoginFailureCode
 from waldur_core.core.models import TokenExchangeCode, User
 from waldur_core.core.permissions import PATScopeAwareIsAdminUser
 from waldur_core.core.serializers import EmptySerializer
@@ -253,12 +254,12 @@ class OAuthViewComplete(BaseOAuthView):
         except OAuthException as e:
             # The complete endpoint is reached via a top-level browser navigation
             # (the IdP redirects here directly), so raising a DRF exception would
-            # render raw JSON in the browser. For user-facing messages (e.g. the
-            # configurable uninvited-user block message) redirect to the Homeport
-            # login-failed page so the message is shown consistently with the rest
-            # of the UI. Other errors keep their default rendering.
-            if getattr(e, "user_facing", False):
-                return login_failed(e.user_message)
+            # render raw JSON in the browser. A failure with a code goes to the
+            # Homeport login-failed page, which shows its own text for the code
+            # (the configured message, for the block codes). Other errors keep
+            # their default rendering.
+            if e.code:
+                return login_failed(e.code)
             raise
 
     def _complete_login(self, request, provider):
@@ -274,7 +275,11 @@ class OAuthViewComplete(BaseOAuthView):
                 returned_state,
                 request.session.session_key,
             )
-            raise OAuthException(self.config.provider, "Invalid auth state.")
+            raise OAuthException(
+                self.config.provider,
+                "Invalid auth state.",
+                code=LoginFailureCode.OIDC_INVALID_STATE,
+            )
         redirect_uri = reverse(f"auth_{provider}_complete", request=request)
         serializer = AuthSerializer(
             data={

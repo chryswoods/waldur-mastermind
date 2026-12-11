@@ -99,6 +99,8 @@ class Saml2LogoutRequestSignatureTest(Saml2SignedMessagesTestCase):
 
     def assert_session_kept(self, response):
         self.assertIn("logout_failed", response["Location"])
+        # A code, never displayable text (#1350).
+        self.assertRegex(response["Location"], r"[?&]code=saml2_[a-z_]+$")
         self.assertTrue(self.is_logged_in())
 
     def test_signed_redirect_request_ends_session(self):
