@@ -17,8 +17,8 @@ export UV_PROJECT_ENVIRONMENT=$(python -c "import sysconfig; print(sysconfig.get
 # the lock.
 uv sync --frozen --no-dev
 
-# Install gunicorn separately after uv sync to ensure it's available
-python3 -m pip install gunicorn==22.0.0
+# gunicorn is a locked dependency like any other (pyproject.toml), installed
+# by the sync above at the version the tests ran against.
 
 # Download ghostty-web, the browser terminal served by `waldur web_shell`,
 # pinned by URL and sha512 in waldur_core/web_shell/assets.py, so containers

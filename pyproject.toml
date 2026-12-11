@@ -28,7 +28,7 @@ dependencies = [
   "docker==7.1.0",
   "lxml>=6.1.0",
   "openportal>=0.95.0",
-  "Pillow>=12.2.0,<13.0.0",
+  "Pillow>=13.0.0,<14.0.0",
   # Was pinned to git main in August 2025 because the ISO data in the then-latest
   # release (24.6.1) was stale. Upstream released 26.2.16 in February 2026, which
   # carries that data, so the git dependency is no longer needed.
@@ -51,6 +51,7 @@ dependencies = [
   "django-structlog[celery]>=10.0.0",
   "google-api-python-client>=2.176.0,<3.0.0",
   "google-auth-oauthlib>=1.2.2,<2.0.0",
+  "gunicorn==26.2.0",
   "django-health-check>=3.20.0,<4.0.0",
   "pydantic>=2.10.6,<3.0.0",
   "cryptography==50.0.0",
