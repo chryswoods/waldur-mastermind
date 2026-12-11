@@ -219,7 +219,9 @@ def _is_reviewer_only_view(user, proposal) -> bool:
 # the person; expiration_time is concealed separately.
 TEAM_MEMBER_FIELD_MAP: dict[str, list[str]] = {
     "full_name": ["user_full_name", "created_by_full_name", "user_image"],
-    "username": ["user_username", "user_uuid", "created_by_uuid"],
+    # user_slug is the member's site (POSIX) username: as identifying as the
+    # Waldur username, so concealed with it.
+    "username": ["user_username", "user_slug", "user_uuid", "created_by_uuid"],
     "email": ["user_email"],
 }
 
@@ -1046,19 +1048,30 @@ class ProtectedProposalListSerializer(serializers.HyperlinkedModelSerializer):
             return []
 
         reviews_qs = obj.review_set.all()
+        on_team = proposal_permissions.is_on_applicant_team(user, obj)
 
-        if (
-            user.is_staff
-            or obj.round.call.manager.customer.has_user(user)
-            or reviews_qs.filter(reviewer=user).exists()
+        # Ported from upstream (#1202): those who run the call's workflow see
+        # every review, unless they are on the applicant's own team; any other
+        # role on the managing organisation sees none.
+        if user.is_staff or (
+            not on_team
+            and proposal_permissions.manages_call_workflow(user, obj.round.call)
         ):
             return ProposalReviewSerializer(
                 reviews_qs, many=True, context=self.context
             ).data
 
-        # Submitter logic
+        # Reviewers see their own reviews only: they judge independently.
+        if not on_team:
+            own_reviews = reviews_qs.filter(reviewer=user)
+            if own_reviews.exists():
+                return ProposalReviewSerializer(
+                    own_reviews, many=True, context=self.context
+                ).data
+
+        # The applicant team's view
         if (
-            obj.created_by == user
+            on_team
             and obj.round.call.reviews_visible_to_submitters
             and (
                 obj.state == models.Proposal.States.ACCEPTED

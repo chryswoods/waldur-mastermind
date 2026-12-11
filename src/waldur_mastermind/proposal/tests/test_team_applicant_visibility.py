@@ -7,7 +7,7 @@ from waldur_mastermind.proposal.tests import factories, fixtures
 
 EMAIL_FIELDS = {"user_email"}
 FULL_NAME_FIELDS = {"user_full_name", "created_by_full_name", "user_image"}
-USERNAME_FIELDS = {"user_username", "user_uuid", "created_by_uuid"}
+USERNAME_FIELDS = {"user_username", "user_slug", "user_uuid", "created_by_uuid"}
 IDENTITY_FIELDS = EMAIL_FIELDS | FULL_NAME_FIELDS | USERNAME_FIELDS
 
 

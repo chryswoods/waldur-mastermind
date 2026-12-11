@@ -827,3 +827,25 @@ def user_is_assignment_reviewer(request, view, obj=None):
 
 
 user_is_assignment_reviewer.sources = ["*"]
+
+
+def manages_call_workflow(user, call) -> bool:
+    """Whether ``user`` drives the call's proposals through its workflow: a
+    call manager on the call, or a holder of
+    CALL.APPROVE_AND_REJECT_PROPOSALS on its managing organisation. Ported
+    from upstream (proposal review visibility, #1202). Staff are the
+    callers' to add."""
+    if user is None or user.is_anonymous:
+        return False
+    if get_users(call, role_name=RoleEnum.CALL_MANAGER).filter(pk=user.pk).exists():
+        return True
+    return has_permission(
+        user, PermissionEnum.APPROVE_AND_REJECT_PROPOSALS, call.manager
+    )
+
+
+def is_on_applicant_team(user, proposal) -> bool:
+    """Whether ``user`` is on the proposal's team now."""
+    if user is None or user.is_anonymous:
+        return False
+    return has_user(proposal, user)

@@ -15,6 +15,7 @@ from django.contrib.contenttypes.models import ContentType
 from django.db.models import Q
 
 from waldur_core.permissions import utils as permission_utils
+from waldur_core.permissions.enums import RoleEnum
 from waldur_core.structure import models as structure_models
 
 
@@ -22,12 +23,20 @@ def is_administrator(user):
     return user.is_authenticated and (user.is_staff or user.is_support)
 
 
+# The organisation roles that administer its calls. Other organisation roles
+# (reader, support, manager) cannot list the live proposals either, and the
+# archive holds reviewer identities, private comments, notes and
+# confidential proposals.
+ARCHIVE_ROLES = (RoleEnum.CUSTOMER_OWNER, "CUSTOMER.CALL_ORGANIZER")
+
+
 def visible_customer_uuids(user):
-    """UUIDs of the customers the user holds any active role on."""
+    """UUIDs of the customers whose calls the user administers: those they
+    hold an owner or call-organiser role on."""
     if not user.is_authenticated:
         return []
     customer_ct = ContentType.objects.get_for_model(structure_models.Customer)
-    ids = permission_utils.get_scope_ids(user, customer_ct)
+    ids = permission_utils.get_scope_ids(user, customer_ct, role=ARCHIVE_ROLES)
     return list(
         structure_models.Customer.objects.filter(id__in=ids).values_list(
             "uuid", flat=True

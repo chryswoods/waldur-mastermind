@@ -9,6 +9,7 @@ meant to see. Each test below is one row of §4.2 of the upgrade plan.
 from django.urls import reverse
 from rest_framework import status, test
 
+from waldur_core.permissions.fixtures import CustomerRole
 from waldur_core.structure.tests import factories as structure_factories
 from waldur_core.structure.tests import fixtures as structure_fixtures
 from waldur_mastermind.proposal_archive import models
@@ -279,3 +280,20 @@ class ReadOnlyTest(test.APITransactionTestCase):
                 self.assertEqual(
                     response.status_code, status.HTTP_405_METHOD_NOT_ALLOWED
                 )
+
+
+class ArchiveOrganisationRolesTest(ArchiveAccessTest):
+    """Only the organisation roles that administer its calls (owner, call
+    organiser) read its archive; its other roles cannot list the live
+    proposals either."""
+
+    def test_another_organisation_role_reads_nothing(self):
+        reader = structure_factories.UserFactory()
+        self.customer.add_user(reader, CustomerRole.SUPPORT)
+        for basename in (
+            "proposal-archive-call",
+            "proposal-archive-proposal",
+            "proposal-archive-review",
+        ):
+            with self.subTest(basename=basename):
+                self.assertEqual(self.listed(reader, basename), set())
