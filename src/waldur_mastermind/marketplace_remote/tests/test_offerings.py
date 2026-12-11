@@ -78,7 +78,7 @@ class RemoteCustomersTest(test.APITestCase):
         mock_customer = respx.get("https://remote-waldur.com/api/customers/").respond(
             200, json=[]
         )
-        self.client.force_login(UserFactory())
+        self.client.force_login(UserFactory(is_staff=True))
         response = self.client.post(
             "/api/remote-waldur-api/remote_customers/",
             {
@@ -93,6 +93,29 @@ class RemoteCustomersTest(test.APITestCase):
             mock_customer.calls.last.request.headers["Authorization"],
             "Token valid_token",
         )
+
+
+class RemoteCredentialsViewsAreStaffOnlyTest(test.APITestCase):
+    """Views that connect to an api_url the caller gives are staff only:
+    for anyone else they would make the server fetch any address (SSRF)."""
+
+    @respx.mock
+    def test_others_are_refused_before_any_request_is_made(self):
+        route = respx.route().respond(200, json=[])
+        self.client.force_login(UserFactory())
+        for path in (
+            "/api/remote-waldur-api/remote_customers/",
+            "/api/remote-waldur-api/remote_categories/",
+            "/api/remote-waldur-api/shared_offerings/",
+            "/api/remote-waldur-api/import_offering/",
+        ):
+            with self.subTest(path=path):
+                response = self.client.post(
+                    path,
+                    {"api_url": "http://169.254.169.254", "token": "x"},
+                )
+                self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertFalse(route.called)
 
 
 class RemoteСategoriesTest(test.APITestCase):
@@ -110,7 +133,7 @@ class RemoteСategoriesTest(test.APITestCase):
         categories_mock = respx.get(
             "https://remote-waldur.com/api/marketplace-categories/"
         ).respond(200, json=[])
-        self.client.force_login(UserFactory())
+        self.client.force_login(UserFactory(is_staff=True))
         response = self.client.post(
             "/api/remote-waldur-api/remote_categories/",
             {
@@ -151,7 +174,7 @@ class RemoteOfferingsListTest(test.APITestCase):
         offerings_mock = respx.get(
             "https://remote-waldur.com/api/marketplace-public-offerings/"
         ).respond(200, json=mock_offerings)
-        self.client.force_login(UserFactory())
+        self.client.force_login(UserFactory(is_staff=True))
         response = self.client.post(
             f"/api/remote-waldur-api/shared_offerings/?customer_uuid={customer_uuid}",
             {
@@ -176,7 +199,7 @@ class RemoteOfferingsListTest(test.APITestCase):
         offerings_mock = respx.get(
             "https://remote-waldur.com/api/marketplace-public-offerings/"
         ).respond(200, json=[])
-        self.client.force_login(UserFactory())
+        self.client.force_login(UserFactory(is_staff=True))
         response = self.client.post(
             f"/api/remote-waldur-api/shared_offerings/?customer_uuid={customer_uuid}",
             {
@@ -852,7 +875,8 @@ class OfferingCreateTest(test.APITestCase):
             self.api_url, self.remote_offering_uuid
         )
 
-        self.client.force_authenticate(self.user)
+        # Importing from a remote Waldur is staff only in this fork (SSRF).
+        self.client.force_authenticate(UserFactory(is_staff=True))
         CustomerRole.OWNER.add_permission(PermissionEnum.CREATE_OFFERING)
 
         response = self.client.post(self.url, self.payload)
@@ -864,7 +888,8 @@ class OfferingCreateTest(test.APITestCase):
     ) -> None:
         self.screenshot_update_mock_response()
         self.mock_public_offering_retrieve(self.api_url, self.remote_offering_uuid)
-        self.client.force_authenticate(self.user)
+        # Importing from a remote Waldur is staff only in this fork (SSRF).
+        self.client.force_authenticate(UserFactory(is_staff=True))
         CustomerRole.OWNER.add_permission(PermissionEnum.CREATE_OFFERING)
 
         response = self.client.post(self.url, self.payload)

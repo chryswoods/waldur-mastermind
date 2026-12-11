@@ -26,7 +26,7 @@ from waldur_core.core.permissions import IsAdminOrReadOnly
 from waldur_core.core.serializers import ReviewCommentSerializer
 from waldur_core.core.validators import StateValidator
 from waldur_core.permissions.enums import PermissionEnum
-from waldur_core.permissions.fixtures import ServiceProviderRole
+from waldur_core.permissions.fixtures import CustomerRole, ServiceProviderRole
 from waldur_core.permissions.utils import (
     has_permission_on_any_source,
     permission_factory,
@@ -1715,19 +1715,17 @@ class RemoteProjectViewSet(core_views.ActionsViewSet):
 
     def _check_write_permission(self, request, remote_project):
         """
-        Raise PermissionDenied unless the user is staff, support, or
-        CustomerOwner of the organisation that owns current_project.
+        Raise PermissionDenied unless the user is staff, or CustomerOwner of
+        the organisation that owns current_project. Support reads only.
         """
         user = request.user
-        if user.is_staff or user.is_support:
+        if user.is_staff:
             return
         if remote_project.current_project is None:
             raise PermissionDenied(
                 "Cannot write: remote project has no current project."
             )
         customer = remote_project.current_project.customer
-        from waldur_core.permissions.fixtures import CustomerRole
-
         if not customer.has_user(user, CustomerRole.OWNER):
             raise PermissionDenied("Organisation owner access required.")
 

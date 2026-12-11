@@ -210,6 +210,15 @@ class SetSpendProfileApiTest(RemoteProjectFixture, test.APITransactionTestCase):
         response = self.post(owner, PROFILE)
         self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
 
+    def test_support_may_not(self, now):
+        """Support reads awards; only staff and the organisation's owners
+        change them."""
+        self.at(now)
+        response = self.post(structure_factories.UserFactory(is_support=True), PROFILE)
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.remote_project.refresh_from_db()
+        self.assertIsNone(self.remote_project.spend_profile)
+
     def test_a_project_member_may_not(self, now):
         self.at(now)
         ProjectRole.MEMBER.add_permission(PermissionEnum.LIST_PROJECTS)

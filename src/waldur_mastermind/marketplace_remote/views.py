@@ -82,10 +82,16 @@ def check_remote_resource_access(request: Request, resource: models.Resource):
 
 
 class RemoteView(GenericAPIView):
-    """View for handling remote credentials for waldur client"""
+    """View for handling remote credentials for waldur client.
+
+    These views connect to an api_url the caller gives, so for anyone else
+    they would make the server fetch any address (SSRF). This deployment
+    does not use remote Waldur offerings: staff only.
+    """
 
     serializer_class = serializers.RemoteCredentialsSerializer
     filter_backends = []
+    permission_classes = (rf_permissions.IsAuthenticated, core_permissions.IsStaff)
 
     def get_client(self, request):
         serializer = serializers.RemoteCredentialsSerializer(data=request.data)
